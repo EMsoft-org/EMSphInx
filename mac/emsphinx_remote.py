@@ -428,11 +428,12 @@ def parallel_upload(local, name, size, dest, streams, log):
 			s2[key] = ranges
 			save_json("uploads.json", s2)
 
-	def worker(k):
+	def stream(k, log_retry):
+		"""Send range k from where it got to; True when the range is complete."""
 		a, e, d = ranges[k]
 		start = max(a, (d - (32 << 20)) // UPLOAD_BLOCK * UPLOAD_BLOCK)  # redo the last bit: it may not have reached the disk
 		if start >= e:
-			return
+			return True
 		with lock:
 			sent[k] = start - a
 		errf = tempfile.TemporaryFile()
@@ -460,12 +461,25 @@ def parallel_upload(local, name, size, dest, streams, log):
 		rc = proc.wait()
 		errf.seek(0)
 		err = errf.read().decode(errors="replace").strip()
-		if rc != 0 or pos < e:
-			with lock:
-				errors.append(err or "connection lost")
-		else:
+		if rc == 0 and pos >= e:
 			ranges[k][2] = e
+			save()
+			return True
+		ranges[k][2] = max(ranges[k][2], max(a, pos - (32 << 20)))
 		save()
+		log_retry(k, err.splitlines()[-1] if err else "connection lost")
+		return False
+
+	def worker(k):
+		time.sleep(3 * k)  # stagger: a burst of new connections makes the login node reset them
+		for attempt in range(8):
+			if errors:
+				return
+			if stream(k, lambda k, msg: log and log("%s: connection %d dropped (%s), retrying in %d s" % (name, k + 1, msg[:120], 10 * (attempt + 1)))):
+				return
+			time.sleep(10 * (attempt + 1))
+		with lock:
+			errors.append("connection %d kept dropping" % (k + 1))
 
 	if log:
 		log("%s: uploading over %d connections" % (name, len(ranges)))
