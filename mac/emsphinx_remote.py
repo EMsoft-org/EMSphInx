@@ -426,13 +426,14 @@ def download(remote_file, local_dir):
 
 def write_remote_file(path, text):
 	if is_local():
-		with open(os.path.expanduser(path), "w") as f:
+		with open(os.path.expanduser(path), "w", newline="\n") as f:
 			f.write(text)
 		return
 	args = ["ssh"] + ssh_base() + [target(), "cat > " + rpath(path)]
-	p = subprocess.run(args, input=text, capture_output=True, text=True, timeout=60)
+	# bytes, not text: in text mode Windows would send \r\n line endings, which the cluster programs don't accept
+	p = subprocess.run(args, input=text.replace("\r\n", "\n").encode("utf-8"), capture_output=True, timeout=60)
 	if p.returncode != 0:
-		raise RemoteError("couldn't write %s: %s" % (path, p.stderr.strip()))
+		raise RemoteError("couldn't write %s: %s" % (path, p.stderr.decode(errors="replace").strip()))
 
 
 def sbatch(args_str, env=None):
