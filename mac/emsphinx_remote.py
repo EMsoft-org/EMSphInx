@@ -67,6 +67,7 @@ DEFAULTS = {
 	"download_dir": "~/Downloads/EMSphInx",
 	"opk_provider": "kamiak",               # opkssh provider alias ("opkssh login kamiak"), empty to log in with plain ssh
 	"opkssh_path": "",                      # full path of the opkssh program, empty = search for it
+	"upload_streams": "4",                  # parallel ssh connections for large uploads (1 = one stream)
 }
 
 
@@ -338,6 +339,21 @@ def upload(local, remote_dir, log=None, move_from=()):
 		shutil.copyfile(local, os.path.expanduser(dest))
 		return "uploaded"
 
+	try:
+		streams = max(1, min(16, int(CONFIG.get("upload_streams") or 1)))
+	except ValueError:
+		streams = 1
+	if streams > 1 and size >= PARALLEL_MIN and have <= 0:
+		awake = set_windows_awake(True)
+		try:
+			return parallel_upload(local, name, size, dest, streams, log)
+		except ParallelUnavailable as e:
+			if log:
+				log("%s: parallel upload not possible (%s), using one stream" % (name, e))
+		finally:
+			if awake:
+				set_windows_awake(False)
+
 	start = 0
 	if 0 < have < size:  # resume only if the part already there is the start of this file
 		n = min(have, 1 << 20)
@@ -362,6 +378,126 @@ def upload(local, remote_dir, log=None, move_from=()):
 			set_windows_awake(False)
 
 
+PARALLEL_MIN = 256 << 20   # files at least this large are uploaded over several connections
+UPLOAD_BLOCK = 4 << 20     # part boundaries and dd block size
+# fast ciphers first (AES-GCM uses the CPU's AES instructions), then whatever the server prefers
+FAST_CIPHERS = ["-o", "Ciphers=aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes128-ctr,aes256-ctr",
+				"-o", "Compression=no"]
+
+
+class ParallelUnavailable(RuntimeError):
+	pass
+
+
+def ssh_direct():
+	"""ssh options for an extra, independent connection (not the shared one: parallel streams need their own TCP connections)."""
+	opts = ["-o", "ControlPath=none", "-o", "ControlMaster=no"] if not WINDOWS else []
+	return opts + ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15", "-o", "BatchMode=yes"] + FAST_CIPHERS
+
+
+def parallel_upload(local, name, size, dest, streams, log):
+	"""Upload a large file over several ssh connections at once, each writing its own range of the file with dd.
+
+	The data goes to dest.part, renamed when complete; the ranges done so far are kept in uploads.json, so a
+	stopped upload resumes (each range restarts a little before where it stopped)."""
+	part = dest + ".part"
+	q = rpath(part)
+	st = os.stat(local)
+	key = "%s|%s|%d|%d" % (CONFIG["host"], dest, size, int(st.st_mtime))
+	state = load_json("uploads.json", {})
+	ranges = state.get(key)
+	exists = run_remote("test -f %s && echo yes || echo no" % q).strip() == "yes"
+	if not ranges or not exists:
+		per = int(math.ceil(size / float(streams) / UPLOAD_BLOCK)) * UPLOAD_BLOCK
+		ranges = [[a, min(size, a + per), a] for a in range(0, size, per)]  # [start, end, done up to]
+		run_remote("rm -f %s && touch %s" % (q, q))
+	elif log:
+		log("%s: resuming (%s of %s already there)" % (name, fmt_bytes(sum(d - a for a, e, d in ranges)), fmt_bytes(size)))
+	# one test connection first: without key based login (e.g. a password typed in a console) this fails at once
+	t = subprocess.run(["ssh"] + ssh_direct() + [target(), "true"], capture_output=True, timeout=60)
+	if t.returncode != 0:
+		raise ParallelUnavailable("an extra ssh connection needs a login: " + (t.stderr.decode(errors="replace").strip().splitlines() or ["?"])[-1])
+	lock = threading.Lock()
+	errors = []
+	sent = [d - a for a, e, d in ranges]
+	base = sum(sent)
+
+	def save():
+		with lock:
+			s2 = load_json("uploads.json", {})
+			s2[key] = ranges
+			save_json("uploads.json", s2)
+
+	def worker(k):
+		a, e, d = ranges[k]
+		start = max(a, (d - (32 << 20)) // UPLOAD_BLOCK * UPLOAD_BLOCK)  # redo the last bit: it may not have reached the disk
+		if start >= e:
+			return
+		with lock:
+			sent[k] = start - a
+		errf = tempfile.TemporaryFile()
+		cmd = "dd of=%s bs=%d seek=%d conv=notrunc iflag=fullblock status=none" % (q, UPLOAD_BLOCK, start // UPLOAD_BLOCK)
+		proc = subprocess.Popen(["ssh"] + ssh_direct() + [target(), cmd], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errf)
+		pos, last_save = start, time.time()
+		try:
+			with open(local, "rb") as f:
+				f.seek(start)
+				while pos < e and not errors:
+					buf = f.read(min(UPLOAD_BLOCK, e - pos))
+					if not buf:
+						break
+					proc.stdin.write(buf)
+					pos += len(buf)
+					with lock:
+						sent[k] = pos - a
+					if time.time() - last_save > 10:
+						ranges[k][2] = max(a, pos - (32 << 20))
+						save()
+						last_save = time.time()
+			proc.stdin.close()
+		except (BrokenPipeError, OSError):
+			pass
+		rc = proc.wait()
+		errf.seek(0)
+		err = errf.read().decode(errors="replace").strip()
+		if rc != 0 or pos < e:
+			with lock:
+				errors.append(err or "connection lost")
+		else:
+			ranges[k][2] = e
+		save()
+
+	if log:
+		log("%s: uploading over %d connections" % (name, len(ranges)))
+	threads = [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(len(ranges))]
+	t0 = time.time()
+	for th in threads:
+		th.start()
+	while any(th.is_alive() for th in threads):
+		time.sleep(2)
+		check_wake()
+		with lock:
+			done = sum(sent)
+		rate = (done - base) / max(time.time() - t0, 1e-3)
+		left = (size - done) / rate if rate > 0 else 0
+		if log:
+			log("%s: %s of %s (%d%%), %.1f MB/s, about %s left" % (
+				name, fmt_bytes(done), fmt_bytes(size), 100 * done // size, rate / 1e6,
+				"%d min" % (left // 60 + 1) if left >= 60 else "%d s" % left), update=True)
+	if errors:
+		raise RemoteError("upload of %s stopped (%s). Submit again to resume." % (name, errors[0]))
+	have = run_remote("truncate -s %d %s && stat -c %%s %s" % (size, q, q)).strip()
+	if have != str(size):
+		raise RemoteError("upload of %s is incomplete (%s of %d bytes). Submit again to resume." % (name, have, size))
+	run_remote("mv -f %s %s" % (q, rpath(dest)))
+	s2 = load_json("uploads.json", {})
+	s2.pop(key, None)
+	save_json("uploads.json", s2)
+	if log:
+		log("%s: uploaded in %d s (%.1f MB/s)" % (name, time.time() - t0, (size - base) / max(time.time() - t0, 1e-3) / 1e6))
+	return "uploaded"
+
+
 def set_windows_awake(on):
 	"""Keep a Windows PC from sleeping during an upload (SetThreadExecutionState)."""
 	if not WINDOWS:
@@ -378,7 +514,7 @@ def set_windows_awake(on):
 def stream_upload(local, name, size, q, start, log):
 	check_wake()
 	errf = tempfile.TemporaryFile()
-	proc = subprocess.Popen(["ssh"] + ssh_base() + [target(), "cat %s %s" % (">>" if start else ">", q)],
+	proc = subprocess.Popen(["ssh"] + ssh_base() + FAST_CIPHERS + [target(), "cat %s %s" % (">>" if start else ">", q)],
 							stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errf)
 	sent, t0, last = start, time.time(), 0.0
 	try:
