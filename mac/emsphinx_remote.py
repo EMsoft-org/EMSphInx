@@ -996,6 +996,48 @@ def open_folder(path):
 		os.startfile(path)
 
 
+def scan_file(path):
+	"""The .ang to use for a scan file: an OIM .osc is converted to an .ang first.
+
+	The .ang goes next to the .osc with the same name (an .ang already there, e.g. OIM's own
+	export, is used as it is), or into this app's folder if the data folder can't be written.
+	Returns (path of the .ang, note for the user or "")."""
+	if not path.lower().endswith(".osc"):
+		return path, ""
+	if not os.path.isfile(path):
+		raise RuntimeError(".osc file not found: " + path)
+	ang = os.path.splitext(path)[0] + ".ang"
+	if os.path.isfile(ang) and os.path.getmtime(ang) >= os.path.getmtime(path):
+		return ang, "using %s (next to the .osc)" % os.path.basename(ang)
+	sys.path.insert(0, HERE)
+	try:
+		import osc2ang
+	finally:
+		sys.path.remove(HERE)
+	if os.path.exists(ang) or not os.access(os.path.dirname(path) or ".", os.W_OK):
+		d = os.path.join(config_dir(), "converted")
+		os.makedirs(d, exist_ok=True)
+		ang = os.path.join(d, os.path.basename(ang))
+	try:
+		osc2ang.convert(path, ang)
+	except ValueError as e:
+		raise RuntimeError("couldn't read %s: %s (export an .ang from OIM instead)" % (os.path.basename(path), e))
+	return ang, "converted %s to %s" % (os.path.basename(path), ang)
+
+
+def find_scan_file(pat):
+	"""The .ang (or else .osc) next to a pattern file: same name, or the folder's only one."""
+	d = os.path.dirname(pat)
+	for ext in (".ang", ".osc"):
+		guess = os.path.splitext(pat)[0] + ext
+		if os.path.isfile(guess):
+			return guess
+		found = [f for f in os.listdir(d or ".") if f.lower().endswith(ext) and not f.endswith("_sphinx.ang")]
+		if len(found) == 1:
+			return os.path.join(d, found[0])
+	return ""
+
+
 def act_inspect(p):
 	out = {}
 	pat = os.path.expanduser(p.get("patfile", "").strip())
@@ -1005,15 +1047,12 @@ def act_inspect(p):
 			raise RuntimeError("pattern file not found: " + pat)
 		out["pattern"] = read_pattern_header(pat)
 		if not ang:
-			guess = os.path.splitext(pat)[0] + ".ang"
-			if not os.path.isfile(guess):  # differently named: use the folder's only .ang
-				d = os.path.dirname(pat)
-				angs = [f for f in os.listdir(d) if f.lower().endswith(".ang") and not f.endswith("_sphinx.ang")]
-				guess = os.path.join(d, angs[0]) if len(angs) == 1 else ""
-			if guess:
-				ang = guess
-				out["angfile"] = guess
+			ang = find_scan_file(pat)
 	if ang:
+		ang, note = scan_file(ang)
+		out["angfile"] = ang
+		if note:
+			out["converted"] = note
 		if not os.path.isfile(ang):
 			raise RuntimeError(".ang file not found: " + ang)
 		out["ang"] = read_ang_header(ang)
@@ -1035,6 +1074,7 @@ def act_ipfmap(p):
 	ang = os.path.expanduser(p.get("angfile", "").strip())
 	if not os.path.isfile(ang):
 		raise RuntimeError("choose the .ang file to see the IPF map")
+	ang = scan_file(ang)[0]  # an OIM .osc: the .ang converted from it
 	hdr = read_ang_header(ang)
 	out = dict(preview.ipf_map(ang, hdr))
 	hexg = hdr.get("grid") == "HexGrid" and hdr.get("cols_even")
@@ -1181,6 +1221,8 @@ def prepare_submit(p):
 	ang = os.path.expanduser((p.get("angfile") or "").strip())
 	if not os.path.isfile(pat):
 		raise RuntimeError("pattern file not found: " + pat)
+	if ang:
+		ang = scan_file(ang)[0]  # an .osc: its .ang
 	if ang and not os.path.isfile(ang):
 		raise RuntimeError(".ang file not found: " + ang)
 	if not p.get("masterfiles"):
@@ -1466,7 +1508,7 @@ def code_version():
 	"""Fingerprint of this app's files, so a rebuilt app replaces a still-running older copy."""
 	h = hashlib.md5()
 	here = os.path.dirname(os.path.abspath(__file__))
-	for f in ("emsphinx_remote.py", "ui.html"):
+	for f in ("emsphinx_remote.py", "ui.html", "osc2ang.py"):
 		try:
 			with open(os.path.join(here, f), "rb") as fh:
 				h.update(fh.read())

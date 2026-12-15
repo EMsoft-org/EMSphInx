@@ -45,7 +45,8 @@ Everything on the cluster happens over ordinary `ssh`/`scp`. The app is a local 
    - Click **Install (first time)**, or later **Update & build**. This clones or pulls EMSphInx into `~/EMSphInx` on Kamiak and builds it in a short job on a camas GPU node (Kamiak only offers the CUDA modules on the GPU nodes).
    - Optionally, click **Run regression tests (GPU)**. This needs a camas GPU for a few minutes.
 3. **New indexing job** tab:
-   - Choose your pattern file. The `.ang` next to it is found automatically.
+   - Choose your pattern file. The `.ang` next to it is found automatically. If there is only an OIM
+     `.osc`, the app converts it to an `.ang` with the same name, in the same folder.
    - Check the geometry: pattern size, scan size and pattern center are read from the files. The camera tilt is not stored in the `.ang`, so check it.
    - Tick a material (searched in the bundled SHT database) and click **Upload & submit**.
    - Use **Quick test (50 × 50 region)** first to check the settings in a few seconds.
@@ -87,3 +88,14 @@ python3 mac/emsphinx_remote.py
 ```
 
 It also runs on Linux. With host `local` it drives a Slurm cluster from a login node itself.
+
+## OIM .osc files
+
+`osc2ang.py` converts an OIM `.osc` scan to `.ang`. It is a standard-library port of
+`tools/osc2ang.py` from the DI-CUDA repository, which matched OIM's own `.ang` export on two
+real scans, and it writes the same bytes as that converter. The `.osc` format is not published.
+If a scan doesn't convert, export an `.ang` from OIM instead. To convert on the command line:
+
+```bash
+python3 mac/osc2ang.py scan.osc scan.ang
+```

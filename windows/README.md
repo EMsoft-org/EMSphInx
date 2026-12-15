@@ -48,4 +48,5 @@ Usage is the same as on the Mac (see the Mac README's *First run*).
   the `.ang` header, using the standard IPF keys: cubic 001 red / 101 green / 111 blue, hexagonal
   0001 red / 2-1-10 green / 10-10 blue (crystal x along a1). It reads EDAX `.up1` / `.up2` files on your
   computer, binned to at most 160 px for speed.
+- **OIM .osc files:** if a scan has an `.osc` instead of an `.ang`, the app converts it to an `.ang` next to it (or choose the `.osc` as the scan file).
 - **Dual phase (e.g. FCC + HCP):** select one master pattern per phase, all with the same kV and tilt.
