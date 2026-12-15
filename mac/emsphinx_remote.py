@@ -34,6 +34,19 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+WINDOWS = sys.platform == "win32"
+
+if WINDOWS:
+	# started with pythonw.exe there is no console: keep every ssh / scp call from flashing a console window
+	_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+	_Popen_init = subprocess.Popen.__init__
+
+	def _popen_no_window(self, *a, **kw):
+		if not kw.get("creationflags"):
+			kw["creationflags"] = _NO_WINDOW
+		_Popen_init(self, *a, **kw)
+	subprocess.Popen.__init__ = _popen_no_window
+
 APP_NAME = "EMSphInx Remote"
 VERSION = "1.0"
 
@@ -56,6 +69,8 @@ DEFAULTS = {
 def config_dir():
 	if sys.platform == "darwin":
 		d = os.path.expanduser("~/Library/Application Support/" + APP_NAME)
+	elif WINDOWS:
+		d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
 	else:
 		d = os.path.expanduser("~/.config/emsphinx-remote")
 	os.makedirs(d, exist_ok=True)
@@ -171,8 +186,10 @@ def is_local():
 
 
 def ssh_base(batch=True):
-	opts = ["-o", "ControlMaster=auto", "-o", "ControlPath=" + control_path(), "-o", "ControlPersist=12h",
-			"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15"]
+	# Windows OpenSSH has no connection sharing (ControlMaster): every command opens its own connection,
+	# which works without prompts once "opkssh login" has stored its key
+	opts = [] if WINDOWS else ["-o", "ControlMaster=auto", "-o", "ControlPath=" + control_path(), "-o", "ControlPersist=12h"]
+	opts += ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15"]
 	if batch:
 		opts += ["-o", "BatchMode=yes"]
 	return opts
@@ -180,7 +197,7 @@ def ssh_base(batch=True):
 
 def drop_connection():
 	"""Close the shared ssh connection; the next command opens a new one."""
-	if is_local():
+	if is_local() or WINDOWS:
 		return
 	try:
 		subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True, timeout=5)
@@ -194,7 +211,7 @@ WAKE = {"offset": time.time() - time.monotonic(), "lock": threading.Lock()}
 def check_wake():
 	"""After the Mac slept, the shared connection is usually dead without ssh knowing: drop it.
 
-	time.monotonic() stops while a Mac sleeps and time.time() doesn't, so their difference jumps."""
+	time.monotonic() stops while a Mac (or Windows PC) sleeps and time.time() doesn't, so their difference jumps."""
 	with WAKE["lock"]:
 		off = time.time() - time.monotonic()
 		slept = off - WAKE["offset"]
@@ -232,7 +249,7 @@ def run_remote(cmd, timeout=120, check=True, retry=True):
 		if p.returncode == 255 and not is_local():
 			if "Permission denied" in msg:
 				user = CONFIG.get("user", "").strip()
-				msg = ("%s refused the login for user '%s'. %s\n%s" % (CONFIG["host"], user or os.environ.get("USER", "?"),
+				msg = ("%s refused the login for user '%s'. %s\n%s" % (CONFIG["host"], user or os.environ.get("USER") or os.environ.get("USERNAME", "?"),
 					"Is that your cluster user name? Enter it in User name on the Connection tab, Save settings, then Log in again."
 					if not user else "Check the user name on the Connection tab, then Log in again (an expired Okta login also causes this).", msg))
 			else:
@@ -331,11 +348,27 @@ def upload(local, remote_dir, log=None, move_from=()):
 	awake = None
 	if sys.platform == "darwin" and shutil.which("caffeinate"):  # keep the Mac from sleeping mid-upload
 		awake = subprocess.Popen(["caffeinate", "-i"])
+	win_awake = set_windows_awake(True)
 	try:
 		return stream_upload(local, name, size, q, start, log)
 	finally:
 		if awake:
 			awake.terminate()
+		if win_awake:
+			set_windows_awake(False)
+
+
+def set_windows_awake(on):
+	"""Keep a Windows PC from sleeping during an upload (SetThreadExecutionState)."""
+	if not WINDOWS:
+		return False
+	try:
+		import ctypes
+		ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+		ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+		return True
+	except Exception:
+		return False
 
 
 def stream_upload(local, name, size, q, start, log):
@@ -381,7 +414,7 @@ def download(remote_file, local_dir):
 	if is_local():
 		shutil.copy(os.path.expanduser(remote_file), local_dir)
 		return
-	args = ["scp", "-q", "-p"] + ssh_base() + [target() + ":" + scp_path(remote_file), local_dir + "/"]
+	args = ["scp", "-q", "-p"] + ssh_base() + [target() + ":" + scp_path(remote_file), local_dir + os.sep]
 	p = subprocess.run(args, capture_output=True, text=True)
 	if p.returncode != 0:
 		raise RemoteError("download of %s failed: %s" % (remote_file, p.stderr.strip()))
@@ -539,10 +572,19 @@ def act_status(_):
 
 def find_opkssh():
 	"""opkssh binary (apps started from Finder have a minimal PATH, so look in the usual places too)."""
-	for d in os.environ.get("PATH", "").split(os.pathsep) + ["/usr/local/bin", "/opt/homebrew/bin", os.path.expanduser("~/bin"), os.path.expanduser("~/.local/bin")]:
-		f = os.path.join(d, "opkssh")
-		if d and os.path.isfile(f) and os.access(f, os.X_OK):
-			return f
+	dirs = os.environ.get("PATH", "").split(os.pathsep)
+	if WINDOWS:
+		names = ["opkssh.exe"]
+		dirs += [os.path.expanduser("~"), os.path.expanduser("~\\bin"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "opkssh"),
+				 os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "opkssh"), os.path.join(os.path.expanduser("~"), "Downloads")]
+	else:
+		names = ["opkssh"]
+		dirs += ["/usr/local/bin", "/opt/homebrew/bin", os.path.expanduser("~/bin"), os.path.expanduser("~/.local/bin")]
+	for d in dirs:
+		for n in names:
+			f = os.path.join(d, n)
+			if d and os.path.isfile(f) and os.access(f, os.X_OK):
+				return f
 	return None
 
 
@@ -559,18 +601,26 @@ def act_login(_):
 			if p.returncode != 0:
 				raise RemoteError("opkssh login failed: " + (p.stderr.strip() or p.stdout.strip())[-800:])
 			log("Okta login done, connecting to " + CONFIG["host"])
-			subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True)  # drop an expired connection
+			drop_connection()  # drop an expired connection
 			remote_home.cache = None
 			run_remote("true", timeout=60)
 			log("connected")
 			return {"connected": True}
 		return {"task": start_task("Log in", work), "message": "Finish the Okta login in your browser."}
 	if prov and not opk:
-		note = "opkssh was not found (install it with WSU's install_opkssh_mac_or_linux.sh), falling back to a Terminal login.\n"
+		note = ("opkssh was not found (put opkssh.exe on your PATH or in your user folder), falling back to a console login.\n" if WINDOWS else
+				"opkssh was not found (install it with WSU's install_opkssh_mac_or_linux.sh), falling back to a Terminal login.\n")
 	else:
 		note = ""
 	cmd = "ssh " + " ".join(shlex.quote(o) for o in ssh_base(batch=False)) + " -o ControlMaster=yes -N " + shlex.quote(target())
 	banner = "echo 'Log in to %s below. Keep this window open while you use EMSphInx Remote (it can be minimized).'; " % CONFIG["host"]
+	if WINDOWS:
+		# no connection sharing on Windows: log in once in a console so the host key is accepted; the app's own
+		# commands then need key-based login (opkssh or an ssh key in %USERPROFILE%\\.ssh)
+		wcmd = subprocess.list2cmdline(["ssh", "-o", "ConnectTimeout=15", target(), "echo Logged in. You can close this window.; sleep 5"])
+		subprocess.Popen(["cmd.exe", "/k", wcmd], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10))
+		return {"message": note + "A console window opened. Log in there, then click Check connection. "
+				"(Without opkssh, the app needs an ssh key on Windows: password logins can't be shared between commands.)"}
 	if sys.platform == "darwin":
 		script = banner + cmd
 		subprocess.run(["osascript", "-e", 'tell application "Terminal" to do script ' + json.dumps(script),
@@ -580,8 +630,7 @@ def act_login(_):
 
 
 def act_logout(_):
-	if not is_local():
-		subprocess.run(["ssh"] + ssh_base() + ["-O", "exit", target()], capture_output=True)
+	drop_connection()
 	remote_home.cache = None
 	return {"message": "disconnected"}
 
@@ -601,13 +650,37 @@ def act_choose(p):
 	"""Native file / folder picker (macOS)."""
 	kind = p.get("kind", "file")
 	prompt = p.get("prompt", "Choose a file")
+	if WINDOWS:
+		return {"path": windows_choose(kind, prompt)}
 	if sys.platform != "darwin":
-		raise RuntimeError("the file picker needs macOS, type the path instead")
+		raise RuntimeError("the file picker needs macOS or Windows, type the path instead")
 	what = "choose folder" if kind == "folder" else "choose file"
 	r = subprocess.run(["osascript", "-e", 'POSIX path of (%s with prompt %s)' % (what, json.dumps(prompt))], capture_output=True, text=True)
 	if r.returncode != 0:
 		return {"path": ""}  # cancelled
 	return {"path": r.stdout.strip()}
+
+
+def windows_choose(kind, prompt):
+	"""Native Windows file / folder dialog (through PowerShell, so no extra Python modules are needed)."""
+	t = prompt.replace("'", "''")
+	if kind == "folder":
+		ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+			  "$d.Description = '%s'; $d.ShowNewFolderButton = $true; "
+			  "if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK') { $d.SelectedPath }" % t)
+	else:
+		ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; "
+			  "$d.Title = '%s'; $d.Filter = 'All files (*.*)|*.*'; "
+			  "if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK') { $d.FileName }" % t)
+	r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True)
+	return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def open_folder(path):
+	if sys.platform == "darwin":
+		subprocess.run(["open", path])
+	elif WINDOWS:
+		os.startfile(path)
 
 
 def act_inspect(p):
@@ -873,8 +946,7 @@ def act_download(p):
 				log("skipped %s (%s)" % (f, str(e).splitlines()[0][:120]))
 		if not got:
 			raise RuntimeError("no result files found yet")
-		if sys.platform == "darwin":
-			subprocess.run(["open", dest])
+		open_folder(dest)
 		return {"dir": dest, "files": got}
 	return {"task": start_task("Download " + j["name"], work)}
 

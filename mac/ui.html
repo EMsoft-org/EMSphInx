@@ -224,7 +224,7 @@
 <!-- ============================== connection ============================== -->
 <div id="tab-conn" class="hidden">
 	<h2>Connection</h2>
-	<p class="lead">Log in once a day: <b>Log in</b> runs <code>opkssh login kamiak</code>, which opens the WSU Okta page in your browser. After that the app works without further prompts. (Without opkssh, a Terminal window opens for a normal ssh login instead; keep it open.)</p>
+	<p class="lead">Log in once a day: <b>Log in</b> runs <code>opkssh login kamiak</code>, which opens the WSU Okta page in your browser. After that the app works without further prompts. (Without opkssh, a Terminal (Mac) or console (Windows) window opens for a normal ssh login instead.)</p>
 	<section class="card">
 		<div class="actions" style="margin-top:0">
 			<button class="b p" id="login">Log in</button>
@@ -237,7 +237,7 @@
 		<h3>Settings</h3>
 		<div class="grid wide">
 			<label class="f">Cluster host<input type="text" data-cfg="host"></label>
-			<label class="f">User name <span class="hint">your WSU/cluster user name (not your Mac name)</span><input type="text" data-cfg="user"></label>
+			<label class="f">User name <span class="hint">your WSU/cluster user name (not your computer login name)</span><input type="text" data-cfg="user"></label>
 			<label class="f">EMSphInx folder on the cluster<input type="text" data-cfg="src"></label>
 			<label class="f">Build folder on the cluster<input type="text" data-cfg="build"></label>
 			<label class="f">Results folder on the cluster <span class="hint">results, logs and namelists, one folder per job</span><input type="text" data-cfg="workdir"></label>
@@ -245,7 +245,7 @@
 			<label class="f">Modules to load<input type="text" data-cfg="modules"></label>
 			<label class="f">GPU partition<input type="text" data-cfg="gpu_partition"></label>
 			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
-			<label class="f">Download results to (this Mac)<input type="text" data-cfg="download_dir"></label>
+			<label class="f">Download results to (this computer)<input type="text" data-cfg="download_dir"></label>
 			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>
 		</div>
 		<div class="actions"><button class="b p" id="savecfg">Save settings</button></div>
