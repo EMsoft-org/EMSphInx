@@ -63,6 +63,7 @@ DEFAULTS = {
 	"account": "",
 	"download_dir": "~/Downloads/EMSphInx",
 	"opk_provider": "kamiak",               # opkssh provider alias ("opkssh login kamiak"), empty to log in with plain ssh
+	"opkssh_path": "",                      # full path of the opkssh program, empty = search for it
 }
 
 
@@ -572,11 +573,23 @@ def act_status(_):
 
 def find_opkssh():
 	"""opkssh binary (apps started from Finder have a minimal PATH, so look in the usual places too)."""
+	given = os.path.expanduser(CONFIG.get("opkssh_path", "").strip().strip('"'))
+	if given:
+		return given if os.path.isfile(given) else None
 	dirs = os.environ.get("PATH", "").split(os.pathsep)
 	if WINDOWS:
-		names = ["opkssh.exe"]
-		dirs += [os.path.expanduser("~"), os.path.expanduser("~\\bin"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "opkssh"),
-				 os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "opkssh"), os.path.join(os.path.expanduser("~"), "Downloads")]
+		import glob
+		home, local = os.path.expanduser("~"), os.environ.get("LOCALAPPDATA", "")
+		dirs += [home, os.path.join(home, "bin"), os.path.join(home, "Downloads"), os.path.join(home, "Desktop"),
+				 os.path.join(local, "opkssh"), os.path.join(local, "Microsoft", "WinGet", "Links"),
+				 os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "opkssh"), os.path.join(home, "scoop", "shims")]
+		for d in dirs:  # also the downloaded name, e.g. opkssh-windows-amd64.exe
+			if d:
+				hits = sorted(glob.glob(os.path.join(d, "opkssh*.exe")))
+				if hits:
+					return hits[0]
+		hits = sorted(glob.glob(os.path.join(local, "Microsoft", "WinGet", "Packages", "*", "opkssh*.exe")))
+		return hits[0] if hits else None
 	else:
 		names = ["opkssh"]
 		dirs += ["/usr/local/bin", "/opt/homebrew/bin", os.path.expanduser("~/bin"), os.path.expanduser("~/.local/bin")]
@@ -608,7 +621,8 @@ def act_login(_):
 			return {"connected": True}
 		return {"task": start_task("Log in", work), "message": "Finish the Okta login in your browser."}
 	if prov and not opk:
-		note = ("opkssh was not found (put opkssh.exe on your PATH or in your user folder), falling back to a console login.\n" if WINDOWS else
+		note = ("opkssh was not found: set its full path in 'opkssh program' on this tab (or put opkssh.exe in your user folder). "
+				"Falling back to a password login, which on Windows only works for that one window.\n" if WINDOWS else
 				"opkssh was not found (install it with WSU's install_opkssh_mac_or_linux.sh), falling back to a Terminal login.\n")
 	else:
 		note = ""
@@ -617,7 +631,8 @@ def act_login(_):
 	if WINDOWS:
 		# no connection sharing on Windows: log in once in a console so the host key is accepted; the app's own
 		# commands then need key-based login (opkssh or an ssh key in %USERPROFILE%\\.ssh)
-		wcmd = subprocess.list2cmdline(["ssh", "-o", "ConnectTimeout=15", target(), "echo Logged in. You can close this window.; sleep 5"])
+		# the remote command as separate words: Windows ssh would quote one argument with spaces as a single word
+		wcmd = subprocess.list2cmdline(["ssh", "-o", "ConnectTimeout=15", target(), "echo", "Logged", "in.", "You", "can", "close", "this", "window."])
 		subprocess.Popen(["cmd.exe", "/k", wcmd], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10))
 		return {"message": note + "A console window opened. Log in there, then click Check connection. "
 				"(Without opkssh, the app needs an ssh key on Windows: password logins can't be shared between commands.)"}
