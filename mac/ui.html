@@ -230,6 +230,7 @@
 			<button class="b p" id="login">Log in</button>
 			<button class="b" id="check">Check connection</button>
 			<button class="b" id="logout">Disconnect</button>
+			<button class="b hidden" id="opkinstall" title="Checks for opkssh and downloads it into your user folder if it is missing">Check / install opkssh</button>
 		</div>
 		<pre id="connout" style="margin-top:12px">Not checked yet.</pre>
 	</section>
@@ -323,6 +324,11 @@ $("login").onclick = () => guard($("login"), async () => {
 	if (r.task) { const t = await followTask(r.task, $("connout"), $("connout")); await checkConn(true); if (t.status === "done") toast("Connected"); }
 	else pollLogin();
 });
+$("opkinstall").onclick = () => guard($("opkinstall"), async () => {
+	const r = await api("opkssh");
+	const t = await followTask(r.task, $("connout"), $("connout"));
+	if (t.status === "done") { toast("opkssh is ready"); await loadCfg(); }
+});
 $("check").onclick = () => guard($("check"), () => checkConn());
 $("logout").onclick = () => guard($("logout"), async () => { await api("logout"); connected = false; checkConn(true); });
 function pollLogin() {
@@ -334,6 +340,7 @@ function pollLogin() {
 let cfg = {};
 async function loadCfg() {
 	cfg = await api("config");
+	$("opkinstall").classList.toggle("hidden", cfg._platform !== "win32");
 	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
 }
 $("savecfg").onclick = () => guard($("savecfg"), async () => {

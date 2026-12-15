@@ -601,6 +601,49 @@ def find_opkssh():
 	return None
 
 
+OPKSSH_URL = "https://github.com/openpubkey/opkssh/releases/latest/download/opkssh-windows-amd64.exe"
+
+
+def act_opkssh(_):
+	"""Windows: check for opkssh, and download it into the user folder if it is missing."""
+	if not WINDOWS:
+		raise RuntimeError("this button is for Windows; on a Mac use WSU's install_opkssh_mac_or_linux.sh")
+
+	def work(log):
+		opk = find_opkssh()
+		if opk:
+			log("opkssh found: " + opk)
+		else:
+			opk = os.path.join(os.path.expanduser("~"), "opkssh.exe")
+			log("opkssh not found, downloading it from GitHub (openpubkey/opkssh, latest release) ...")
+			tmp = opk + ".download"
+			try:
+				with urllib.request.urlopen(OPKSSH_URL, timeout=120) as resp, open(tmp, "wb") as f:
+					shutil.copyfileobj(resp, f)
+			except Exception as e:
+				raise RuntimeError("download failed (%s). Download it yourself from %s, rename it to opkssh.exe and put it in %s"
+								   % (e, OPKSSH_URL, os.path.dirname(opk)))
+			if os.path.getsize(tmp) < 1000000:
+				os.remove(tmp)
+				raise RuntimeError("the download is too small to be opkssh; try again later")
+			os.replace(tmp, opk)
+			log("installed: %s (%s)" % (opk, fmt_bytes(os.path.getsize(opk))))
+		p = subprocess.run([opk, "--version"], capture_output=True, text=True, timeout=30)
+		if p.returncode != 0:
+			p = subprocess.run([opk, "--help"], capture_output=True, text=True, timeout=30)
+		ver = (p.stdout or p.stderr).strip().splitlines()
+		if p.returncode != 0:
+			raise RuntimeError("opkssh is there but doesn't run: " + "\n".join(ver)[-500:])
+		log("works: " + (ver[0] if ver else "ok"))
+		with CONFIG_LOCK:
+			CONFIG["opkssh_path"] = opk
+			save_json("config.json", CONFIG)
+		log("Next: click Log in. If opkssh says it doesn't know the provider '%s', it still needs WSU's provider "
+			"settings (see WSU's opkssh instructions for Windows, or ask CIRC)." % CONFIG.get("opk_provider", "kamiak"))
+		return {"path": opk}
+	return {"task": start_task("opkssh", work)}
+
+
 def act_login(_):
 	if is_local():
 		return {"message": "local mode: no login needed"}
@@ -658,7 +701,9 @@ def act_config(p):
 					CONFIG[k] = str(p["set"][k]).strip()
 			save_json("config.json", CONFIG)
 			remote_home.cache = None
-	return dict(CONFIG)
+	out = dict(CONFIG)
+	out["_platform"] = sys.platform
+	return out
 
 
 def act_choose(p):
@@ -993,7 +1038,7 @@ def act_preview_nml(p):
 
 
 ACTIONS = {
-	"status": act_status, "login": act_login, "logout": act_logout, "config": act_config, "choose": act_choose,
+	"status": act_status, "login": act_login, "opkssh": act_opkssh, "logout": act_logout, "config": act_config, "choose": act_choose,
 	"inspect": act_inspect, "materials": act_materials, "submit": act_submit, "maint": act_maint, "jobs": act_jobs,
 	"log": act_log, "cancel": act_cancel, "forget": act_forget, "download": act_download, "preview": act_preview,
 	"task": act_task, "nml": act_preview_nml,

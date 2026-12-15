@@ -9,14 +9,9 @@ the server only listens on 127.0.0.1.
 1. **Python 3** from <https://www.python.org/downloads/windows/>. Tick *Add python.exe to PATH*.
 2. **OpenSSH client.** Built into Windows 10/11. Check in PowerShell: `ssh -V`. If it's missing:
    Settings > System > Optional features > Add *OpenSSH Client*.
-3. **opkssh** (WSU Okta login): download `opkssh-windows-amd64.exe` from the opkssh releases page,
-   rename it to `opkssh.exe` and put it on your PATH or in your user folder, then run once:
-
-   ```bash
-   opkssh add-provider kamiak
-   ```
-
-   (or follow WSU's Windows instructions for the `kamiak` provider).
+3. **opkssh** (WSU Okta login): click **Check / install opkssh** on the app's Connection tab, or download `opkssh-windows-amd64.exe` from the opkssh releases page,
+   rename it to `opkssh.exe` and put it in your user folder. The `kamiak` provider settings come from
+   WSU (their opkssh instructions for Windows, or ask CIRC).
 4. **Get this repository** and make shortcuts:
 
    ```bash
