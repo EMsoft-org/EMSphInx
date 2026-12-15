@@ -99,7 +99,7 @@
 			<label class="f">Patterns (.up1, .up2, .ebsp, .h5)
 				<div class="row"><input type="text" id="patfile" placeholder="/Users/you/data/scan.up1"><button class="b" data-choose="patfile">Choose…</button></div>
 			</label>
-			<label class="f">Scan file (.ang) <span class="hint">scan size and pattern center; found automatically next to the patterns</span>
+			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
 				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
 			</label>
 		</div>
@@ -343,7 +343,7 @@ $("savecfg").onclick = () => guard($("savecfg"), async () => {
 
 /* ---------- files ---------- */
 document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
-	const r = await api("choose", {kind: "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang scan file"});
+	const r = await api("choose", {kind: "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
 	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
 }));
 ["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
@@ -357,6 +357,7 @@ async function inspect() {
 		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
 		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
+		if (r.converted) info.push(`Scan file: ${esc(r.converted)}`);
 		if (r.pattern) {
 			const p = r.pattern;
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
@@ -383,7 +384,7 @@ async function inspect() {
 			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
 			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
-		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
+		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
 		$("fileinfo").innerHTML = info.join("<br>");
 	} catch (e) { toast(e.message, true); }
