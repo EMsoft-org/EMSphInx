@@ -42,7 +42,10 @@ Usage is the same as on the Mac (see the Mac README's *First run*).
 - **Batch:** in *1. Scan files*, open **Batch** and add more pattern files (or a whole folder). Each scan
   becomes its own job with the same material, indexing and resource settings; pattern size, pattern
   center and scan size come from each scan's own `.ang`.
-- **Preview:** below the indexing settings, an IPF-Z map from the `.ang` (cubic colors; other symmetries
-  are colored as if cubic) and the pattern at the clicked point, raw and with the chosen processing
-  (NPAR / NLPAR, circular mask, Gaussian background, AHE contrast regions). It updates as you change
-  them. It runs on your computer from EDAX `.up1` / `.up2` files, binned to at most 160 px for speed.
+- **Preview:** below the indexing settings, an IPF-Z map or phase map from the `.ang` and the pattern at the
+  clicked point, raw and with the chosen processing (NPAR / NLPAR, circular mask, Gaussian background,
+  AHE contrast regions). It updates as you change them. Each phase is colored with its own symmetry from
+  the `.ang` header, using the standard IPF keys: cubic 001 red / 101 green / 111 blue, hexagonal
+  0001 red / 2-1-10 green / 10-10 blue (crystal x along a1). It reads EDAX `.up1` / `.up2` files on your
+  computer, binned to at most 160 px for speed.
+- **Dual phase (e.g. FCC + HCP):** select one master pattern per phase, all with the same kV and tilt.

@@ -149,7 +149,7 @@
 		</div>
 		<div class="mats" id="matlist"><div class="info" style="padding:10px">Connect to load the master pattern database.</div></div>
 		<div id="matsel"></div>
-		<div class="info">Pick the file for your accelerating voltage. Database files are for 70° sample tilt unless the name says otherwise. Select several for multi-phase scans.</div>
+		<div class="info">Pick the file for your accelerating voltage. Database files are for 70° sample tilt unless the name says otherwise. <b>Multi-phase</b> (e.g. FCC + HCP): select one file per phase, all with the same kV and tilt; each point is indexed as the best matching phase.</div>
 	</section>
 
 	<section class="card">
@@ -176,14 +176,21 @@
 		<h3>Preview <span class="muted" style="font-weight:400">(on this computer; updates when you change the settings above)</span></h3>
 		<div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
 			<div>
-				<div class="info">IPF-Z map from the .ang (cubic colors) · click a point</div>
+				<div class="info">
+					<select id="mapkind" style="font-size:12px;width:auto;padding:2px 4px"><option value="ipf">IPF-Z map</option><option value="phase">Phase map</option></select>
+					from the .ang · click a point</div>
 				<div style="position:relative;display:inline-block">
-					<img id="ipfimg" alt="" style="width:260px;image-rendering:pixelated;cursor:crosshair;display:block;background:#222">
+					<img id="ipfimg" alt="" style="width:240px;image-rendering:pixelated;cursor:crosshair;display:block;background:#222">
 					<div id="ipfmark" style="position:absolute;width:9px;height:9px;border:2px solid #fff;outline:1px solid #000;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;display:none"></div>
 				</div>
 			</div>
-			<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:220px;display:block;background:#222"></div>
-			<div><div class="info">With processing</div><img id="procimg" alt="" style="width:220px;display:block;background:#222"></div>
+			<div style="width:150px">
+				<div class="info">Phases</div>
+				<div id="phaselegend" class="info"></div>
+				<div class="info" id="ipfkey" style="margin-top:8px">IPF colors (standard key):<br>cubic: <b style="color:#d22">001</b> <b style="color:#2a2">101</b> <b style="color:#22d">111</b><br>hexagonal: <b style="color:#d22">0001</b> <b style="color:#2a2">2̅1̅1̅0</b> <b style="color:#22d">101̅0</b></div>
+			</div>
+			<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:190px;display:block;background:#222"></div>
+			<div><div class="info">With processing</div><img id="procimg" alt="" style="width:190px;display:block;background:#222"></div>
 		</div>
 		<div class="row" style="gap:10px;margin-top:8px">
 			<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
@@ -515,6 +522,11 @@ function validate(f) {
 	if (!f.angfile && (!f.cols || !f.rows || !f.xstep)) miss.push("scan size (or an .ang file)");
 	if (!f.masterfiles.length) miss.push("material");
 	if (miss.length) throw new Error("Missing: " + miss.join(", "));
+	if (f.masterfiles.length > 1) {  // EMSphInx: all phases must share the accelerating voltage and sample tilt
+		const key = (m) => { const b = (m.match(/\{([^}]*)\}/) || [, ""])[1]; return [(b.match(/[\d.]+\s*kV/i) || [""])[0], (b.match(/[\d.]+\s*deg/i) || [""])[0]].join(" "); };
+		const keys = new Set(f.masterfiles.map(key));
+		if (keys.size > 1) throw new Error("Multi-phase indexing needs master patterns with the same kV and tilt: " + [...keys].join(" vs ") + ". Pick matching files for each phase.");
+	}
 }
 $("shownml").onclick = () => guard($("shownml"), async () => {
 	const f = form(); if (!f.masterfiles.length) f.masterfiles = ["(material).sht"];
@@ -559,12 +571,15 @@ async function loadIpf() {
 	if (!angfile) return schedulePreview();
 	try {
 		ipf = await api("ipfmap", {angfile});
-		$("ipfimg").src = ipf.image;
-		$("ipfimg").style.height = Math.round(260 * ipf.height / ipf.width) + "px";
+		showMap();
+		$("phaselegend").innerHTML = ipf.phases.map((p) => `<div><span style="display:inline-block;width:10px;height:10px;background:${p.color};margin-right:5px"></span><b>${esc(p.name)}</b> · ${esc(p.symmetry)} · ${(100 * p.fraction).toFixed(1)}%</div>`).join("");
+		$("ipfimg").style.height = Math.round(240 * ipf.height / ipf.width) + "px";
 		$("pvx").value = Math.floor(ipf.patcols / 2); $("pvy").value = Math.floor(ipf.height / 2);
 	} catch (e) { $("pvinfo").textContent = e.message; }
 	schedulePreview();
 }
+function showMap() { if (ipf) $("ipfimg").src = $("mapkind").value === "phase" ? ipf.phasemap : ipf.image; }
+$("mapkind").onchange = showMap;
 $("ipfimg").onclick = (ev) => {
 	if (!ipf) return;
 	const b = $("ipfimg").getBoundingClientRect();

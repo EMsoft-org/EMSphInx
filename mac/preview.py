@@ -41,22 +41,86 @@ def png_gray(w, h, vals):
 #                                   IPF map                                    #
 ################################################################################
 
-def ipf_cubic(phi1, Phi, phi2):
-	"""IPF-Z color (r, g, b 0..255) for cubic (m-3m) symmetry from Bunge Euler angles in radians."""
-	# sample Z in the crystal frame: third column of the (passive) Bunge rotation matrix
+def _bary(corners):
+	"""Inverse of the matrix with the triangle corners as columns (for barycentric weights)."""
+	(a1, a2, a3), (b1, b2, b3), (c1, c2, c3) = corners
+	m = [[a1, b1, c1], [a2, b2, c2], [a3, b3, c3]]
+	det = (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+		   + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+	inv = [[(m[(r + 1) % 3][(c + 1) % 3] * m[(r + 2) % 3][(c + 2) % 3] - m[(r + 1) % 3][(c + 2) % 3] * m[(r + 2) % 3][(c + 1) % 3]) / det
+			for r in range(3)] for c in range(3)]
+	return inv
+
+
+_R2, _R3 = 1 / math.sqrt(2), 1 / math.sqrt(3)
+# standard (TSL / EDAX) IPF color keys: corners colored red, green, blue
+_CUBIC = _bary([(0, 0, 1), (_R2, 0, _R2), (_R3, _R3, _R3)])            # [001] [101] [111]
+_HEX = _bary([(0, 0, 1), (1, 0, 0), (math.sqrt(3) / 2, 0.5, 0)])       # [0001] [2-1-10] [10-10] (x || a1)
+
+
+def _color(inv, d):
+	w = [max(0.0, sum(inv[r][c] * d[c] for c in range(3))) for r in range(3)]
+	m = max(w) or 1
+	return tuple(int(255 * math.sqrt(x / m) + 0.5) for x in w)
+
+
+def sample_z(phi1, Phi, phi2):
+	"""Sample Z in the crystal frame (third column of the passive Bunge rotation matrix)."""
 	s = math.sin(Phi)
-	v = sorted((abs(math.sin(phi2) * s), abs(math.cos(phi2) * s), abs(math.cos(Phi))))  # a <= b <= c
-	a, b, c = v
-	r, g, bl = c - b, b - a, a * math.sqrt(3)  # [001] red, [101] green, [111] blue
-	m = max(r, g, bl) or 1
-	return tuple(int(255 * math.sqrt(x / m) + 0.5) for x in (r, g, bl))
+	return math.sin(phi2) * s, math.cos(phi2) * s, math.cos(Phi)
+
+
+def ipf_cubic(phi1, Phi, phi2):
+	"""IPF-Z color for cubic (m-3m) symmetry from Bunge Euler angles in radians."""
+	a, b, c = sorted(abs(v) for v in sample_z(phi1, Phi, phi2))
+	return _color(_CUBIC, (b, a, c))
+
+
+def ipf_hex(phi1, Phi, phi2):
+	"""IPF-Z color for hexagonal (6/mmm) symmetry, crystal x along a1 = [2-1-10] (EDAX .ang convention)."""
+	x, y, z = sample_z(phi1, Phi, phi2)
+	al = math.degrees(math.atan2(y, x)) % 60.0
+	if al > 30:
+		al = 60 - al
+	r, al = math.hypot(x, y), math.radians(al)
+	return _color(_HEX, (r * math.cos(al), r * math.sin(al), abs(z)))
+
+
+# EDAX .ang 'Symmetry' (Laue group) codes
+SYMMETRY = {43: ("cubic", ipf_cubic), 23: ("cubic (low)", ipf_cubic), 62: ("hexagonal", ipf_hex), 6: ("hexagonal (low)", ipf_hex),
+			32: ("trigonal", ipf_hex), 3: ("trigonal (low)", ipf_hex)}
+PHASE_COLORS = [(230, 60, 60), (60, 120, 230), (60, 190, 90), (240, 190, 40), (170, 80, 200), (40, 200, 210)]
+
+
+def ang_phases(path):
+	"""Phases listed in a .ang header: {number: {"name", "symmetry"}}."""
+	phases, cur = {}, None
+	with open(path, "r", errors="replace") as f:
+		for line in f:
+			if not line.startswith("#"):
+				break
+			p = line[1:].replace(":", " ").split()
+			if len(p) >= 2 and p[0].lower() == "phase":
+				try:
+					cur = int(p[1])
+					phases[cur] = {"name": "phase %d" % cur, "symmetry": 43}
+				except ValueError:
+					pass
+			elif cur is not None and len(p) >= 2 and p[0].lower() == "materialname":
+				phases[cur]["name"] = " ".join(p[1:])
+			elif cur is not None and len(p) >= 2 and p[0].lower() == "symmetry":
+				try:
+					phases[cur]["symmetry"] = int(p[1])
+				except ValueError:
+					pass
+	return phases
 
 
 _IPF_CACHE = {}
 
 
 def ipf_map(ang_path, hdr):
-	"""IPF-Z map of a .ang scan: {image, width, height, grid}. hdr is the app's parsed .ang header."""
+	"""IPF-Z and phase maps of a .ang scan: {image, phasemap, phases, width, height}. hdr is the app's parsed .ang header."""
 	key = (ang_path, os.path.getmtime(ang_path))
 	if key in _IPF_CACHE:
 		return _IPF_CACHE[key]
@@ -67,7 +131,12 @@ def ipf_map(ang_path, hdr):
 	dy = hdr.get("ystep") or dx
 	if not cols or not rows:
 		raise RuntimeError("the .ang header has no scan size")
+	phases = ang_phases(ang_path) or {1: {"name": "phase 1", "symmetry": 43}}
+	nums = sorted(phases)
+	color_fn = {n: SYMMETRY.get(phases[n]["symmetry"], ("other (shown as cubic)", ipf_cubic))[1] for n in nums}
+	count = dict.fromkeys(nums, 0)
 	px = bytearray(cols * rows * 3)
+	ph = bytearray(cols * rows * 3)
 	with open(ang_path, "r", errors="replace") as f:
 		x0 = y0 = None
 		for line in f:
@@ -78,6 +147,7 @@ def ipf_map(ang_path, hdr):
 				continue
 			try:
 				e1, e2, e3, x, y, ci = float(p[0]), float(p[1]), float(p[2]), float(p[3]), float(p[4]), float(p[6])
+				num = int(float(p[7])) if len(p) > 7 else nums[0]
 			except ValueError:
 				continue
 			if x0 is None:
@@ -88,10 +158,20 @@ def ipf_map(ang_path, hdr):
 				continue
 			if ci < 0 or (e1 == 4 * math.pi and e2 == 4 * math.pi):  # EDAX marks unindexed points like this
 				continue
+			if num not in color_fn:
+				if len(nums) == 1:  # single phase files often use 0
+					num = nums[0]
+				else:
+					continue
 			k = 3 * (j * cols + i)
-			px[k:k + 3] = bytes(ipf_cubic(e1, e2, e3))
-	res = {"image": _png(cols, rows, [bytes(px[3 * cols * j:3 * cols * (j + 1)]) for j in range(rows)], True),
-		   "width": cols, "height": rows}
+			px[k:k + 3] = bytes(color_fn[num](e1, e2, e3))
+			ph[k:k + 3] = bytes(PHASE_COLORS[nums.index(num) % len(PHASE_COLORS)])
+			count[num] += 1
+	tot = sum(count.values()) or 1
+	img = lambda b: _png(cols, rows, [bytes(b[3 * cols * j:3 * cols * (j + 1)]) for j in range(rows)], True)
+	legend = [{"num": n, "name": phases[n]["name"], "symmetry": SYMMETRY.get(phases[n]["symmetry"], ("other (shown as cubic)",))[0],
+			   "color": "rgb(%d,%d,%d)" % PHASE_COLORS[nums.index(n) % len(PHASE_COLORS)], "fraction": count[n] / float(tot)} for n in nums]
+	res = {"image": img(px), "phasemap": img(ph), "phases": legend, "width": cols, "height": rows}
 	_IPF_CACHE.clear()
 	_IPF_CACHE[key] = res
 	return res
