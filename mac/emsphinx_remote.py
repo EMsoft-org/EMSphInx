@@ -1007,14 +1007,19 @@ def scan_file(path):
 	if not os.path.isfile(path):
 		raise RuntimeError(".osc file not found: " + path)
 	ang = os.path.splitext(path)[0] + ".ang"
-	if os.path.isfile(ang) and os.path.getmtime(ang) >= os.path.getmtime(path):
+	if os.path.isfile(ang) and os.path.getmtime(ang) >= os.path.getmtime(path) and read_ang_header(ang).get("cols", 0) > 1:
 		return ang, "using %s (next to the .osc)" % os.path.basename(ang)
+	conv = os.path.join(config_dir(), "converted", os.path.basename(ang))
+	if os.path.isfile(conv) and os.path.getmtime(conv) >= os.path.getmtime(path) and read_ang_header(conv).get("cols", 0) > 1:
+		return conv, "using %s (converted before)" % conv
 	sys.path.insert(0, HERE)
 	try:
 		import osc2ang
 	finally:
 		sys.path.remove(HERE)
-	if os.path.exists(ang) or not os.access(os.path.dirname(path) or ".", os.W_OK):
+	if os.path.exists(ang) and read_ang_header(ang).get("cols", 0) <= 1 and os.path.getmtime(ang) >= os.path.getmtime(path):
+		pass  # our own earlier conversion without a usable scan size: convert again in its place
+	elif os.path.exists(ang) or not os.access(os.path.dirname(path) or ".", os.W_OK):
 		d = os.path.join(config_dir(), "converted")
 		os.makedirs(d, exist_ok=True)
 		ang = os.path.join(d, os.path.basename(ang))

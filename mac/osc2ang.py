@@ -187,6 +187,7 @@ def read_osc(path):
 	hexgrid = hexgrid and count > 1
 	# OIM writes NCOLS/NROWS as the stored values plus one, also for hex scans.
 	ncols, nrows = _i(b, 16) + 1, _i(b, 20) + 1
+	ncols, nrows = _scan_size(rows, ncols, nrows, ystep, hexgrid)
 	x_star, y_star, z_star, wd = struct.unpack_from('<4f', b, PATTERN_CENTER)
 	header = dict(
 		x_star=x_star, y_star=y_star, z_star=z_star, working_distance=wd,
@@ -196,6 +197,30 @@ def read_osc(path):
 		ncols_odd=ncols, ncols_even=ncols - 1 if hexgrid else ncols, nrows=nrows,
 		phases=phases, invalid_points=invalid)
 	return header, rows
+
+
+def _points(ncols, nrows, hexgrid):
+	"""Scan points of a grid (hex: rows alternate ncols and ncols - 1 points)."""
+	return (nrows + 1) // 2 * ncols + nrows // 2 * (ncols - 1) if hexgrid else ncols * nrows
+
+
+def _scan_size(rows, ncols, nrows, ystep, hexgrid):
+	"""Columns / rows of the scan: the header's values when they fit the number of points, else counted
+	from the points (some OIM versions store other values at those header offsets)."""
+	count = len(rows)
+	if ncols > 1 and nrows > 0 and _points(ncols, nrows, hexgrid) == count:
+		return ncols, nrows
+	if not count:
+		return ncols, nrows
+	y0 = rows[0][4]
+	first = sum(1 for r in rows[:100000] if _close(r[4], y0, rtol=1e-5, atol=ystep / 100))  # points in the first row
+	if hexgrid:
+		n = max(1, int(round(2 * count / float(2 * first - 1))))  # rows from the count
+		for m in (n, n - 1, n + 1):
+			if m > 0 and _points(first, m, True) == count:
+				return first, m
+		return first, n
+	return first, max(1, count // max(1, first))
 
 
 def ang_header(h, columns):
