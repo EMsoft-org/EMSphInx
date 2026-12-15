@@ -304,6 +304,7 @@
 			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
 			<label class="f">Download results to (this computer)<input type="text" data-cfg="download_dir"></label>
 			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>
+			<label class="f">Upload connections <span class="hint">parallel connections for large files, 1-16 (4 default; 8 is usually the most that still helps)</span><input type="number" min="1" max="16" data-cfg="upload_streams"></label>
 			<label class="f">opkssh program <span class="hint">full path to opkssh (e.g. C:\Users\you\opkssh.exe); empty = find it automatically</span><input type="text" data-cfg="opkssh_path"></label>
 		</div>
 		<div class="actions"><button class="b p" id="savecfg">Save settings</button></div>
