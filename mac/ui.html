@@ -108,6 +108,15 @@
 			<label class="f hidden" id="patdset-wrap">HDF5 pattern dataset<input type="text" id="patdset" placeholder="Scan 1/EBSD/Data/Pattern"></label>
 		</div>
 		<div class="info" id="fileinfo"></div>
+		<details id="batchbox" style="margin-top:12px"><summary><b>Batch:</b> more scans with the same settings <span class="muted" id="batchcount"></span></summary>
+			<p class="info">Each scan becomes its own job with the material, indexing and resource settings below. Pattern size, pattern center and scan size are read from each scan's own files (its .ang must be next to it). The scan above is included.</p>
+			<textarea id="batchfiles" rows="5" style="width:100%;font-family:monospace" placeholder="one pattern file per line"></textarea>
+			<div class="actions" style="margin-top:6px">
+				<button class="b" id="batchadd">Add files…</button>
+				<button class="b" id="batchfolder">Add all scans in a folder…</button>
+				<button class="b" id="batchclear">Clear</button>
+			</div>
+		</details>
 	</section>
 
 	<section class="card">
@@ -160,6 +169,26 @@
 			<label class="chk"><input type="checkbox" id="refine" checked> Refine orientations</label>
 			<label class="chk"><input type="checkbox" id="normed" checked> Normalized correlation</label>
 			<label class="chk"><input type="checkbox" id="gausbckg"> Subtract Gaussian background</label>
+		</div>
+	</section>
+
+	<section class="card">
+		<h3>Preview <span class="muted" style="font-weight:400">(on this computer; updates when you change the settings above)</span></h3>
+		<div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+			<div>
+				<div class="info">IPF-Z map from the .ang (cubic colors) · click a point</div>
+				<div style="position:relative;display:inline-block">
+					<img id="ipfimg" alt="" style="width:260px;image-rendering:pixelated;cursor:crosshair;display:block;background:#222">
+					<div id="ipfmark" style="position:absolute;width:9px;height:9px;border:2px solid #fff;outline:1px solid #000;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;display:none"></div>
+				</div>
+			</div>
+			<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:220px;display:block;background:#222"></div>
+			<div><div class="info">With processing</div><img id="procimg" alt="" style="width:220px;display:block;background:#222"></div>
+		</div>
+		<div class="row" style="gap:10px;margin-top:8px">
+			<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
+			<label class="f" style="width:90px">Point y<input type="number" id="pvy" value="0" min="0"></label>
+			<div class="info" id="pvinfo">Choose the scan files to see a preview.</div>
 		</div>
 	</section>
 
@@ -237,11 +266,12 @@
 	<section class="card hidden" id="opkcard">
 		<h3>WSU login settings for opkssh (Windows)</h3>
 		<p class="lead">opkssh needs WSU's Okta settings for the <code>kamiak</code> provider, stored in <code>%USERPROFILE%\.opk\config.yml</code>.
-		Easiest: download WSU's install script (<code>install_opkssh_mac_or_linux.sh</code>, linked from WSU's Kamiak Quick Start Guide) and import it here; the app takes the settings out of it.
+		Click <b>Use WSU Kamiak settings</b> (the settings from WSU's <code>install_opkssh_config_windows.bat</code>, built in). Or: download WSU's install script (<code>install_opkssh_mac_or_linux.sh</code>, linked from WSU's Kamiak Quick Start Guide) and import it here; the app takes the settings out of it.
 		A <code>~/.opk/config.yml</code> copied from a Mac or Linux computer where <code>opkssh login kamiak</code> works also does.</p>
 		<pre id="opkstatus">checking…</pre>
 		<div class="actions">
-			<button class="b p" id="opkimport">Import WSU script or config.yml…</button>
+			<button class="b p" id="opkwsu">Use WSU Kamiak settings (built in)</button>
+			<button class="b" id="opkimport">Import WSU script or config.yml…</button>
 		</div>
 		<details style="margin-top:10px"><summary>Or enter the settings by hand (from WSU / CIRC)</summary>
 			<div class="grid wide" style="margin-top:8px">
@@ -359,6 +389,7 @@ $("opkimport").onclick = () => guard($("opkimport"), async () => {
 	if (!c.path) return;
 	const st = await api("opkconfig", {file: c.path}); showOpk(st); toast(st.message);
 });
+$("opkwsu").onclick = () => guard($("opkwsu"), async () => { const st = await api("opkconfig", {wsu: true}); showOpk(st); toast(st.message); });
 $("opksave").onclick = () => guard($("opksave"), async () => {
 	const st = await api("opkconfig", {issuer: $("opkissuer").value, client_id: $("opkcid").value, client_secret: $("opksecret").value, scopes: $("opkscopes").value});
 	showOpk(st); toast(st.message);
@@ -406,7 +437,7 @@ async function inspect() {
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
 			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
-			if (!$("name").value) $("name").value = patfile.split("/").pop().replace(/\.[^.]+$/, "");
+			if (!$("name").value) $("name").value = patfile.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
 		}
 		if (r.ang) {
 			const a = r.ang;
@@ -430,6 +461,7 @@ async function inspect() {
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
 		$("fileinfo").innerHTML = info.join("<br>");
+		loadIpf();
 	} catch (e) { toast(e.message, true); }
 }
 
@@ -493,9 +525,77 @@ $("testroi").onclick = () => { $("roi").value = "0, 0, 50, 50"; $("hours").value
 $("submit").onclick = () => guard($("submit"), async () => {
 	if (!connected) throw new Error("Not connected: log in on the Connection page first.");
 	const f = form(); validate(f);
-	const r = await api("submit", f);
+	const more = batchList();
+	const r = more.length ? await api("submit_batch", Object.assign(f, {files: [f.patfile, ...more]})) : await api("submit", f);
 	await followTask(r.task, $("tasklog"), $("task"));
 });
+/* ---------- batch ---------- */
+const batchList = () => $("batchfiles").value.split("\n").map((l) => l.trim()).filter(Boolean);
+function addBatch(paths) {
+	const have = new Set(batchList()), main = $("patfile").value.trim();
+	const add = paths.filter((p) => p && p !== main && !have.has(p));
+	$("batchfiles").value = [...batchList(), ...add].join("\n");
+	updBatch();
+	if (!main && batchList().length) { $("patfile").value = batchList()[0]; $("batchfiles").value = batchList().slice(1).join("\n"); updBatch(); inspect(); }
+}
+function updBatch() {
+	const n = batchList().length;
+	$("batchcount").textContent = n ? `(${n} more, ${n + 1} jobs)` : "";
+	$("submit").textContent = n ? `Upload & submit ${n + 1} jobs` : "Upload & submit";
+}
+$("batchfiles").addEventListener("input", updBatch);
+$("batchadd").onclick = () => guard($("batchadd"), async () => { const r = await api("choose", {kind: "files", prompt: "Choose pattern files"}); addBatch(r.paths || []); });
+$("batchfolder").onclick = () => guard($("batchfolder"), async () => {
+	const c = await api("choose", {kind: "folder", prompt: "Choose a folder with scans"});
+	if (c.path) { const r = await api("listscans", {dir: c.path}); if (!r.paths.length) toast("No pattern files in that folder", true); addBatch(r.paths); }
+});
+$("batchclear").onclick = () => { $("batchfiles").value = ""; updBatch(); };
+
+/* ---------- preview ---------- */
+let ipf = null, pvTimer = null, pvSeq = 0;
+async function loadIpf() {
+	const angfile = $("angfile").value.trim();
+	ipf = null; $("ipfimg").removeAttribute("src"); $("ipfmark").style.display = "none";
+	if (!angfile) return schedulePreview();
+	try {
+		ipf = await api("ipfmap", {angfile});
+		$("ipfimg").src = ipf.image;
+		$("ipfimg").style.height = Math.round(260 * ipf.height / ipf.width) + "px";
+		$("pvx").value = Math.floor(ipf.patcols / 2); $("pvy").value = Math.floor(ipf.height / 2);
+	} catch (e) { $("pvinfo").textContent = e.message; }
+	schedulePreview();
+}
+$("ipfimg").onclick = (ev) => {
+	if (!ipf) return;
+	const b = $("ipfimg").getBoundingClientRect();
+	$("pvx").value = Math.min(ipf.patcols - 1, Math.floor((ev.clientX - b.left) / b.width * ipf.width));
+	$("pvy").value = Math.min(ipf.height - 1, Math.floor((ev.clientY - b.top) / b.height * ipf.height));
+	schedulePreview(0);
+};
+function placeMark() {
+	if (!ipf) return;
+	const m = $("ipfmark"); m.style.display = "block";
+	m.style.left = ((num("pvx") + 0.5) / ipf.width * 100) + "%"; m.style.top = ((num("pvy") + 0.5) / ipf.height * 100) + "%";
+}
+function schedulePreview(delay = 350) { clearTimeout(pvTimer); pvTimer = setTimeout(runPreview, delay); }
+async function runPreview() {
+	const f = form();
+	if (!f.patfile) return;
+	const seq = ++pvSeq;
+	placeMark();
+	$("pvinfo").textContent = "updating…";
+	try {
+		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, x: num("pvx") || 0, y: num("pvy") || 0,
+			circmask: f.circmask, gausbckg: f.gausbckg, nregions: f.nregions, average: f.average, avg_radius: f.avg_radius, nlpar_lambda: f.nlpar_lambda});
+		if (seq !== pvSeq) return;  // a newer request is on its way
+		$("rawimg").src = r.raw; $("procimg").src = r.processed;
+		$("pvinfo").textContent = `point (${num("pvx")}, ${num("pvy")}), pattern #${r.index}` + (r.note ? " · " + r.note : "");
+	} catch (e) { if (seq === pvSeq) $("pvinfo").textContent = e.message; }
+}
+["circmask", "gausbckg", "nregions", "average", "avg_radius", "nlpar_lambda", "pvx", "pvy", "cols", "rows"].forEach((id) => {
+	$(id).addEventListener("change", () => schedulePreview()); $(id).addEventListener("input", () => schedulePreview());
+});
+
 async function followTask(id, pre, box) {
 	box.style.display = "block";
 	for (;;) {

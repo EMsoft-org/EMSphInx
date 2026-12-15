@@ -9,9 +9,10 @@ the server only listens on 127.0.0.1.
 1. **Python 3** from <https://www.python.org/downloads/windows/>. Tick *Add python.exe to PATH*.
 2. **OpenSSH client.** Built into Windows 10/11. Check in PowerShell: `ssh -V`. If it's missing:
    Settings > System > Optional features > Add *OpenSSH Client*.
-3. **opkssh** (WSU Okta login): click **Check / install opkssh** on the app's Connection tab, or download `opkssh-windows-amd64.exe` from the opkssh releases page,
-   rename it to `opkssh.exe` and put it in your user folder. The `kamiak` provider settings come from
-   WSU (their opkssh instructions for Windows, or ask CIRC).
+3. **opkssh** (WSU Okta login): in the app's Connection tab click **Check / install opkssh**. It downloads
+   `opkssh.exe` into your user folder if it's missing and writes WSU's Kamiak login settings to
+   `%USERPROFILE%\.opk\config.yml` (the same settings as WSU's `install_opkssh_config_windows.bat`;
+   **Use WSU Kamiak settings** writes them on their own). WSU's own way also works: `winget install openpubkey.opkssh`.
 4. **Get this repository** and make shortcuts:
 
    ```bash
@@ -35,3 +36,13 @@ Usage is the same as on the Mac (see the Mac README's *First run*).
 - Settings and job list live in `%APPDATA%\EMSphInx Remote`.
 - Downloads go to `%USERPROFILE%\Downloads\EMSphInx\<job>-<id>\`, which opens in Explorer when done.
 - The PC is kept awake during uploads.
+
+## Batch jobs and preview
+
+- **Batch:** in *1. Scan files*, open **Batch** and add more pattern files (or a whole folder). Each scan
+  becomes its own job with the same material, indexing and resource settings; pattern size, pattern
+  center and scan size come from each scan's own `.ang`.
+- **Preview:** below the indexing settings, an IPF-Z map from the `.ang` (cubic colors; other symmetries
+  are colored as if cubic) and the pattern at the clicked point, raw and with the chosen processing
+  (NPAR / NLPAR, circular mask, Gaussian background, AHE contrast regions). It updates as you change
+  them. It runs on your computer from EDAX `.up1` / `.up2` files, binned to at most 160 px for speed.

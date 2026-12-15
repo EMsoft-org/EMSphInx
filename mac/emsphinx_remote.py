@@ -36,6 +36,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WINDOWS = sys.platform == "win32"
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import preview  # noqa: E402  (local previews: IPF map and processed patterns)
+
 if WINDOWS:
 	# started with pythonw.exe there is no console: keep every ssh / scp call from flashing a console window
 	_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -638,10 +641,32 @@ def act_opkssh(_):
 		with CONFIG_LOCK:
 			CONFIG["opkssh_path"] = opk
 			save_json("config.json", CONFIG)
-		log("Next: click Log in. If opkssh says it doesn't know the provider '%s', it still needs WSU's provider "
-			"settings (see WSU's opkssh instructions for Windows, or ask CIRC)." % CONFIG.get("opk_provider", "kamiak"))
+		st = opk_provider_status()
+		if st["has_provider"]:
+			log("WSU login settings: already in " + st["file"])
+		elif CONFIG.get("host", "").strip() == "kamiak.wsu.edu":
+			act_opkconfig({"wsu": True})
+			log("WSU login settings: written to " + st["file"])
+		log("Next: click Log in.")
 		return {"path": opk}
 	return {"task": start_task("opkssh", work)}
+
+
+# WSU's Kamiak opkssh client settings (from WSU's install_opkssh_config_windows.bat)
+WSU_OPK_CONFIG = """---
+default_provider: kamiak
+providers:
+  - alias: kamiak
+    issuer: https://login.wsu.edu/oauth2/aus18n9gii5V1ph4X2p8
+    client_id: 0oa182n0wke10k79f2p8
+    scopes: openid email profile circ.hpc.user.access
+    access_type: offline
+    redirect_uris:
+      - http://localhost:3000/login-callback
+      - http://localhost:10001/login-callback
+      - http://localhost:11110/login-callback
+    send_access_token: false
+"""
 
 
 def opk_config_path():
@@ -663,6 +688,17 @@ def extract_opk_config(text):
 	"""The opkssh client config (YAML with 'providers:') from a config.yml, or from the heredoc in WSU's install script."""
 	if re.search(r"^providers:", text, re.M) and not text.startswith("#!"):
 		return text
+	if re.search(r"^\s*echo\s+providers:", text, re.M | re.I):  # Windows .bat: (echo ... ) > config.yml
+		lines = [m.group(1) for m in re.finditer(r"^\(?\s*echo[ (](.*)$", text, re.M | re.I)]
+		try:
+			start = next(i for i, l in enumerate(lines) if l.strip() in ("---", "default_provider: kamiak") or l.startswith("default_provider"))
+		except StopIteration:
+			start = 0
+		yml = [l.rstrip() for l in lines[start:] if l.strip() and not l.strip().startswith("#") or l.strip() == "---"]
+		yml = [l for l in yml if not l.lstrip().startswith("#")]
+		if any(l.startswith("providers:") for l in yml):
+			end = max(i for i, l in enumerate(yml) if l.startswith(" ") or l.startswith("providers") or l.startswith("default") or l == "---")
+			return "\n".join(yml[:end + 1]) + "\n"
 	for m in re.finditer(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\1\s*$", text, re.S | re.M):
 		if re.search(r"^\s*providers:", m.group(2), re.M):
 			return m.group(2).replace("$HOME", os.path.expanduser("~")) + "\n"
@@ -682,7 +718,9 @@ def provider_yaml(alias, issuer, client_id, client_secret, scopes):
 
 def act_opkconfig(p):
 	"""Show / set up the opkssh provider settings (%USERPROFILE%\\.opk\\config.yml)."""
-	if p.get("file"):
+	if p.get("wsu"):
+		text = WSU_OPK_CONFIG
+	elif p.get("file"):
 		path = os.path.expanduser(p["file"].strip().strip('"'))
 		with open(path, encoding="utf-8", errors="replace") as f:
 			text = extract_opk_config(f.read())
@@ -771,8 +809,22 @@ def act_config(p):
 
 
 def act_choose(p):
-	"""Native file / folder picker (macOS)."""
+	"""Native file / folder picker (macOS, Windows). kind "files" picks several (returns paths)."""
 	kind = p.get("kind", "file")
+	if kind == "files":
+		if WINDOWS:
+			t = p.get("prompt", "Choose files").replace("'", "''")
+			ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = $true; "
+				  "$d.Title = '%s'; $d.Filter = 'Pattern files (*.up1;*.up2;*.ebsp;*.h5;*.oh5)|*.up1;*.up2;*.ebsp;*.h5;*.oh5|All files (*.*)|*.*'; "
+				  "if ($d.ShowDialog((New-Object System.Windows.Forms.Form -Property @{TopMost=$true})) -eq 'OK') { $d.FileNames }" % t)
+			r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, text=True)
+			return {"paths": [l.strip() for l in r.stdout.splitlines() if l.strip()]}
+		if sys.platform == "darwin":
+			scr = ('set out to ""\nrepeat with f in (choose file with prompt %s with multiple selections allowed)\n'
+				   'set out to out & POSIX path of f & linefeed\nend repeat\nreturn out' % json.dumps(p.get("prompt", "Choose files")))
+			r = subprocess.run(["osascript", "-e", scr], capture_output=True, text=True)
+			return {"paths": [l.strip() for l in r.stdout.splitlines() if l.strip()]}
+		raise RuntimeError("the file picker needs macOS or Windows, type the paths instead")
 	prompt = p.get("prompt", "Choose a file")
 	if WINDOWS:
 		return {"path": windows_choose(kind, prompt)}
@@ -829,6 +881,89 @@ def act_inspect(p):
 			raise RuntimeError(".ang file not found: " + ang)
 		out["ang"] = read_ang_header(ang)
 	return out
+
+
+PATTERN_EXTS = (".up1", ".up2", ".ebsp", ".h5", ".oh5")
+
+
+def act_listscans(p):
+	"""Pattern files in a folder (for batch jobs)."""
+	d = os.path.expanduser(p.get("dir", "").strip())
+	if not os.path.isdir(d):
+		raise RuntimeError("folder not found: " + d)
+	return {"paths": sorted(os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(PATTERN_EXTS))}
+
+
+def act_ipfmap(p):
+	ang = os.path.expanduser(p.get("angfile", "").strip())
+	if not os.path.isfile(ang):
+		raise RuntimeError("choose the .ang file to see the IPF map")
+	hdr = read_ang_header(ang)
+	out = dict(preview.ipf_map(ang, hdr))
+	hexg = hdr.get("grid") == "HexGrid" and hdr.get("cols_even")
+	out["patcols"] = min(hdr["cols"], hdr["cols_even"]) if hexg else hdr.get("cols")  # patterns per row in the file
+	return out
+
+
+def act_pattern(p):
+	pat = os.path.expanduser(p.get("patfile", "").strip())
+	if not os.path.isfile(pat):
+		raise RuntimeError("choose the pattern file to see a pattern")
+	cols, rows = int(p.get("cols") or 0), int(p.get("rows") or 0)
+	return preview.pattern_preview(pat, int(p.get("x", 0)), int(p.get("y", 0)), cols, rows, p)
+
+
+def act_submit_batch(p):
+	"""Submit several scans with the same settings, one job each (geometry and scan size read from each scan's files)."""
+	files = [os.path.expanduser(f.strip()) for f in p.get("files", []) if f.strip()]
+	if not files:
+		raise RuntimeError("no scans in the batch")
+	if not p.get("masterfiles"):
+		raise RuntimeError("choose at least one material (master pattern)")
+	jobs = []
+	for f in files:
+		q = dict(p, patfile=f, angfile="", name=os.path.splitext(os.path.basename(f))[0])
+		for k in ("patw", "path", "cols", "rows", "xstep", "ystep", "hexgrid", "pcx", "pcy", "pcz"):
+			q.pop(k, None)
+		info = act_inspect({"patfile": f})
+		pat = info.get("pattern", {})
+		if pat.get("width"):
+			q["patw"], q["path"] = pat["width"], pat["height"]
+		else:
+			q["patw"], q["path"] = p.get("patw"), p.get("path")
+		if info.get("angfile"):
+			q["angfile"] = info["angfile"]
+			a = info.get("ang", {})
+			if "xstar" in a:
+				q.update(pcx=a["xstar"], pcy=a["ystar"], pcz=a["zstar"], vendor="EDAX")
+			if "thetac" in a:
+				q["thetac"] = a["thetac"]
+			if a.get("cols") and a.get("rows"):
+				hexg = [a["cols"], a["cols_even"]] if a.get("grid") == "HexGrid" and a.get("cols_even") else None
+				q.update(cols=min(hexg) if hexg else a["cols"], rows=a["rows"], xstep=a.get("xstep"), ystep=a.get("ystep") or a.get("xstep"), hexgrid=hexg)
+		jobs.append(q)
+	bad = [os.path.basename(q["patfile"]) for q in jobs if not q.get("patw") or q.get("pcx") is None or not (q.get("cols") or q.get("angfile"))]
+	if bad:
+		raise RuntimeError("these scans have no .ang next to them (pattern center / scan size unknown): " + ", ".join(bad))
+	names = [q["name"] for q in jobs]
+	if len(set(names)) != len(names):
+		raise RuntimeError("two scans have the same file name: " + ", ".join(sorted(n for n in set(names) if names.count(n) > 1)))
+	works = [prepare_submit(q) for q in jobs]
+
+	def work(log):
+		done, failed = [], []
+		for i, (name, w) in enumerate(works):
+			log("=== scan %d of %d: %s ===" % (i + 1, len(works), name))
+			try:
+				done.append(w(log)["job"])
+			except Exception as e:
+				failed.append(name)
+				log("FAILED %s: %s" % (name, e))
+		log("batch done: %d submitted%s" % (len(done), (", failed: " + ", ".join(failed)) if failed else ""))
+		if not done:
+			raise RuntimeError("no scan of the batch was submitted")
+		return {"jobs": done, "failed": failed}
+	return {"task": start_task("Batch of %d scans" % len(works), work)}
 
 
 def privacy_hint(e):
@@ -898,6 +1033,12 @@ def previous_scratch():
 
 
 def act_submit(p):
+	name, work = prepare_submit(p)
+	return {"task": start_task("Submit " + name, work)}
+
+
+def prepare_submit(p):
+	"""Check a job and return (name, work(log)) that uploads its files and submits it."""
 	name = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan"
 	pat = os.path.expanduser(p["patfile"].strip())
 	ang = os.path.expanduser((p.get("angfile") or "").strip())
@@ -958,7 +1099,7 @@ def act_submit(p):
 			JOBS.insert(0, job)
 		save_jobs()
 		return {"job": jid}
-	return {"task": start_task("Submit " + name, work)}
+	return name, work
 
 
 def slurm_time(hours):
@@ -1102,7 +1243,7 @@ def act_preview_nml(p):
 
 
 ACTIONS = {
-	"status": act_status, "login": act_login, "opkssh": act_opkssh, "opkconfig": act_opkconfig, "logout": act_logout, "config": act_config, "choose": act_choose,
+	"status": act_status, "login": act_login, "opkssh": act_opkssh, "opkconfig": act_opkconfig, "listscans": act_listscans, "ipfmap": act_ipfmap, "pattern": act_pattern, "submit_batch": act_submit_batch, "logout": act_logout, "config": act_config, "choose": act_choose,
 	"inspect": act_inspect, "materials": act_materials, "submit": act_submit, "maint": act_maint, "jobs": act_jobs,
 	"log": act_log, "cancel": act_cancel, "forget": act_forget, "download": act_download, "preview": act_preview,
 	"task": act_task, "nml": act_preview_nml,
