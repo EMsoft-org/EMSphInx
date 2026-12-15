@@ -234,6 +234,25 @@
 		</div>
 		<pre id="connout" style="margin-top:12px">Not checked yet.</pre>
 	</section>
+	<section class="card hidden" id="opkcard">
+		<h3>WSU login settings for opkssh (Windows)</h3>
+		<p class="lead">opkssh needs WSU's Okta settings for the <code>kamiak</code> provider, stored in <code>%USERPROFILE%\.opk\config.yml</code>.
+		Easiest: download WSU's install script (<code>install_opkssh_mac_or_linux.sh</code>, linked from WSU's Kamiak Quick Start Guide) and import it here; the app takes the settings out of it.
+		A <code>~/.opk/config.yml</code> copied from a Mac or Linux computer where <code>opkssh login kamiak</code> works also does.</p>
+		<pre id="opkstatus">checking…</pre>
+		<div class="actions">
+			<button class="b p" id="opkimport">Import WSU script or config.yml…</button>
+		</div>
+		<details style="margin-top:10px"><summary>Or enter the settings by hand (from WSU / CIRC)</summary>
+			<div class="grid wide" style="margin-top:8px">
+				<label class="f">Issuer <span class="hint">https://… (WSU's Okta address)</span><input type="text" id="opkissuer"></label>
+				<label class="f">Client ID<input type="text" id="opkcid"></label>
+				<label class="f">Client secret <span class="hint">only if WSU gives one</span><input type="text" id="opksecret"></label>
+				<label class="f">Scopes <span class="hint">empty = openid email profile offline_access</span><input type="text" id="opkscopes"></label>
+			</div>
+			<div class="actions"><button class="b" id="opksave">Save login settings</button></div>
+		</details>
+	</section>
 	<section class="card">
 		<h3>Settings</h3>
 		<div class="grid wide">
@@ -329,6 +348,21 @@ $("opkinstall").onclick = () => guard($("opkinstall"), async () => {
 	const t = await followTask(r.task, $("connout"), $("connout"));
 	if (t.status === "done") { toast("opkssh is ready"); await loadCfg(); }
 });
+function showOpk(st) {
+	$("opkstatus").textContent = (st.message ? st.message + "\n" : "") + (st.has_provider
+		? `Ready: ${st.file} has the '${st.provider}' provider. Click Log in.`
+		: st.exists ? `${st.file} exists but has no '${st.provider}' provider yet.` : `Not set up yet (${st.file} doesn't exist).`);
+}
+async function loadOpk() { if (cfg._platform === "win32") showOpk(await api("opkconfig")); }
+$("opkimport").onclick = () => guard($("opkimport"), async () => {
+	const c = await api("choose", {kind: "file", prompt: "Choose WSU's install_opkssh script or an opkssh config.yml"});
+	if (!c.path) return;
+	const st = await api("opkconfig", {file: c.path}); showOpk(st); toast(st.message);
+});
+$("opksave").onclick = () => guard($("opksave"), async () => {
+	const st = await api("opkconfig", {issuer: $("opkissuer").value, client_id: $("opkcid").value, client_secret: $("opksecret").value, scopes: $("opkscopes").value});
+	showOpk(st); toast(st.message);
+});
 $("check").onclick = () => guard($("check"), () => checkConn());
 $("logout").onclick = () => guard($("logout"), async () => { await api("logout"); connected = false; checkConn(true); });
 function pollLogin() {
@@ -341,6 +375,8 @@ let cfg = {};
 async function loadCfg() {
 	cfg = await api("config");
 	$("opkinstall").classList.toggle("hidden", cfg._platform !== "win32");
+	$("opkcard").classList.toggle("hidden", cfg._platform !== "win32");
+	loadOpk().catch(() => {});
 	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
 }
 $("savecfg").onclick = () => guard($("savecfg"), async () => {

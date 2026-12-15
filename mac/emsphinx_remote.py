@@ -644,6 +644,70 @@ def act_opkssh(_):
 	return {"task": start_task("opkssh", work)}
 
 
+def opk_config_path():
+	return os.path.join(os.path.expanduser("~"), ".opk", "config.yml")
+
+
+def opk_provider_status():
+	prov = CONFIG.get("opk_provider", "").strip() or "kamiak"
+	try:
+		with open(opk_config_path(), encoding="utf-8") as f:
+			text = f.read()
+	except OSError:
+		return {"file": opk_config_path(), "exists": False, "has_provider": False, "provider": prov}
+	has = re.search(r"alias:\s*['\"]?%s['\"]?\s*$" % re.escape(prov), text, re.M) is not None
+	return {"file": opk_config_path(), "exists": True, "has_provider": has, "provider": prov}
+
+
+def extract_opk_config(text):
+	"""The opkssh client config (YAML with 'providers:') from a config.yml, or from the heredoc in WSU's install script."""
+	if re.search(r"^providers:", text, re.M) and not text.startswith("#!"):
+		return text
+	for m in re.finditer(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\s*\1\s*$", text, re.S | re.M):
+		if re.search(r"^\s*providers:", m.group(2), re.M):
+			return m.group(2).replace("$HOME", os.path.expanduser("~")) + "\n"
+	return None
+
+
+def provider_yaml(alias, issuer, client_id, client_secret, scopes):
+	lines = ["default_provider: " + alias, "", "providers:", "  - alias: " + alias,
+			 "    issuer: " + issuer, "    client_id: " + client_id]
+	if client_secret:
+		lines.append("    client_secret: " + client_secret)
+	lines += ["    scopes: " + (scopes or "openid email profile offline_access"), "    access_type: offline", "    prompt: consent",
+			  "    redirect_uris:", "      - http://localhost:3000/login-callback",
+			  "      - http://localhost:10001/login-callback", "      - http://localhost:11110/login-callback"]
+	return "\n".join(lines) + "\n"
+
+
+def act_opkconfig(p):
+	"""Show / set up the opkssh provider settings (%USERPROFILE%\\.opk\\config.yml)."""
+	if p.get("file"):
+		path = os.path.expanduser(p["file"].strip().strip('"'))
+		with open(path, encoding="utf-8", errors="replace") as f:
+			text = extract_opk_config(f.read())
+		if not text:
+			raise RuntimeError("no opkssh provider settings ('providers:') found in " + path +
+							   ". Choose WSU's install script (install_opkssh_mac_or_linux.sh) or a config.yml from a computer where opkssh login kamiak works.")
+	elif p.get("issuer"):
+		issuer, cid = p["issuer"].strip(), p.get("client_id", "").strip()
+		if not issuer.startswith("https://") or not cid:
+			raise RuntimeError("enter the issuer (an https:// address) and the client ID")
+		prov = CONFIG.get("opk_provider", "").strip() or "kamiak"
+		text = provider_yaml(prov, issuer, cid, p.get("client_secret", "").strip(), p.get("scopes", "").strip())
+	else:
+		return opk_provider_status()
+	dest = opk_config_path()
+	os.makedirs(os.path.dirname(dest), exist_ok=True)
+	if os.path.exists(dest):
+		shutil.copyfile(dest, dest + ".bak")
+	with open(dest, "w", encoding="utf-8") as f:
+		f.write(text)
+	st = opk_provider_status()
+	st["message"] = "saved " + dest + ("" if st["has_provider"] else " (but it has no provider named '%s': check the opkssh provider setting)" % st["provider"])
+	return st
+
+
 def act_login(_):
 	if is_local():
 		return {"message": "local mode: no login needed"}
@@ -1038,7 +1102,7 @@ def act_preview_nml(p):
 
 
 ACTIONS = {
-	"status": act_status, "login": act_login, "opkssh": act_opkssh, "logout": act_logout, "config": act_config, "choose": act_choose,
+	"status": act_status, "login": act_login, "opkssh": act_opkssh, "opkconfig": act_opkconfig, "logout": act_logout, "config": act_config, "choose": act_choose,
 	"inspect": act_inspect, "materials": act_materials, "submit": act_submit, "maint": act_maint, "jobs": act_jobs,
 	"log": act_log, "cancel": act_cancel, "forget": act_forget, "download": act_download, "preview": act_preview,
 	"task": act_task, "nml": act_preview_nml,
