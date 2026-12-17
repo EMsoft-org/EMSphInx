@@ -467,7 +467,9 @@ async function inspect() {
 			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
 			$("geominfo").innerHTML = g.join(" · ");
 			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
-			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(`<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(r.pattern.images
+				? `<b>${(need - r.pattern.count).toLocaleString()}</b> scan points have no image: they are indexed as blank patterns`
+				: `<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
 		}
 		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
 		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
