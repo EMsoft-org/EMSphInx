@@ -121,7 +121,7 @@ def _phase(b, o, limit):
 	group = stored if stored in LAUE else HOLOHEDRY.get(stored)
 	hkl = _ints(b, hkl_at, 3 * nfam)
 	return dict(
-		name=_text(b, o, 256), symmetry=LAUE.get(stored, stored), point_group=group,
+		layout=layout, name=_text(b, o, 256), symmetry=LAUE.get(stored, stored), point_group=group,
 		hall=hall or DEFAULT_HALL.get(group),
 		lattice=struct.unpack_from('<6f', b, o + 260),
 		hkl=[tuple(hkl[3 * k:3 * k + 3]) for k in range(nfam)],
@@ -174,9 +174,11 @@ def read_osc(path):
 		flat.byteswap()
 	rows = [flat[k * width:(k + 1) * width].tolist() for k in range(count)]
 	nphases, invalid, hexgrid = len(phases), 0, False
-	# Newer OSC files number phases from 0, older ones (like the .ang) from 1: shift
-	# only when the stored numbers are 0-based, i.e. none of them reaches the phase count.
-	shift = 1 if nphases > 1 and max((r[7] for r in rows), default=0) < nphases else 0
+	# Phase numbers: files with the newer phase layout (Hall symbols stored) count from 0, so
+	# they are shifted to the .ang's 1-based numbers. Files with the older layout may already
+	# count from 1 (OIM 5/6): those are shifted only if a point is stored with phase 0.
+	newer = any(p['layout'] >= 3 for p in phases)
+	shift = nphases > 1 and (newer or any(r[7] == 0 for r in rows))
 	for r in rows:
 		if width >= 13:
 			r[10], r[12] = r[12], r[10]       # OSC stores PRIAS top strip first
