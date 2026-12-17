@@ -96,16 +96,23 @@ def index_map(folder, cols, rows, xstep=None, ystep=None, hexgrid=False):
 		raise RuntimeError("no pattern images named <scan>_x#y#.jpg in " + folder)
 	ints = all(x == int(x) and y == int(y) for x, y in imgs)
 	mx, my = max(x for x, y in imgs), max(y for x, y in imgs)
-	as_index = ints and mx <= cols and my < rows  # hex rows may hold one point more than cols
+	nx, ny = len({x for x, y in imgs}), len({y for x, y in imgs})
+	# column / row numbers: whole numbers counting up one by one (micron positions on a whole-micron step
+	# that isn't 1 skip numbers, e.g. 0, 2, 4)
+	as_index = ints and mx <= cols and my < rows and nx >= 0.9 * (mx + 1) and ny >= 0.9 * (my + 1)
+	if ints and xstep and abs(xstep - 1) < 1e-9 and abs((ystep or xstep) - 1) < 1e-9 and not hexgrid:
+		as_index = True  # 1 micron square steps: positions and numbers are the same
 	if not as_index and not xstep:
 		raise RuntimeError("the image names look like positions in microns: the step size is needed (choose the .ang / .osc)")
+	x0, y0 = min(x for x, y in imgs), min(y for x, y in imgs)  # scan origin (usually 0, 0)
 	out = {}
 	for (x, y), f in imgs.items():
 		if as_index:
 			i, j = int(x), int(y)
 		else:
-			j = int(round(y / (ystep or xstep)))
-			i = int(x / xstep + 1e-3) if hexgrid else int(round(x / xstep))
+			j = int(round((y - y0) / (ystep or xstep)))
+			off = xstep / 2 if hexgrid and j % 2 else 0  # hex: every other row starts half a step in
+			i = int(round((x - x0 - off) / xstep))
 		if 0 <= i < cols and 0 <= j < rows:
 			out[j * cols + i] = f
 	if not out:
