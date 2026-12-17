@@ -460,6 +460,14 @@ def pattern_preview_images(folder, imap, w, h, x, y, scan_w, scan_h, opts):
 			return None
 		px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
 		return px if size == (w, h) else None
+	idx = y * scan_w + x
+	if idx not in imap:
+		near = sorted(imap)[:3]
+		raise RuntimeError("no image for point (%d, %d): %d of the %d scan points have an image%s" % (
+			x, y, len(imap), scan_w * scan_h, (" (e.g. %s is point %d)" % (imap[near[0]], near[0])) if near else ""))
+	px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
+	if size != (w, h):
+		raise RuntimeError("%s is %d x %d px, the first image %d x %d" % (imap[idx], size[0], size[1], w, h))
 	return _preview(load, w, h, x, y, scan_w, scan_h, opts)
 
 
