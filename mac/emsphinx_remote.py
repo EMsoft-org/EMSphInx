@@ -1013,6 +1013,35 @@ def open_folder(path):
 		os.startfile(path)
 
 
+_ANG_OK = {}
+
+
+def usable_ang(ang):
+	"""False for an .ang this app converted badly before: no scan size, or phase numbers that
+	the header doesn't list (older converters shifted 1-based .osc phases once more)."""
+	key = (ang, os.path.getmtime(ang))
+	if key not in _ANG_OK:
+		ok = read_ang_header(ang).get("cols", 0) > 1
+		listed = set()
+		if ok:
+			with open(ang, "r", errors="replace") as f:
+				for line in f:
+					if line.startswith("#"):
+						q = line[1:].replace(":", " ").split()
+						if len(q) >= 2 and q[0].lower() == "phase" and q[1].isdigit():
+							listed.add(int(q[1]))
+						continue
+					if len(listed) < 2:
+						break
+					q = line.split()
+					if len(q) > 7 and q[7].lstrip("-").isdigit() and int(q[7]) > max(listed):
+						ok = False
+						break
+		_ANG_OK.clear()
+		_ANG_OK[key] = ok
+	return _ANG_OK[key]
+
+
 def scan_file(path):
 	"""The .ang to use for a scan file: an OIM .osc is converted to an .ang first.
 
@@ -1024,18 +1053,18 @@ def scan_file(path):
 	if not os.path.isfile(path):
 		raise RuntimeError(".osc file not found: " + path)
 	ang = os.path.splitext(path)[0] + ".ang"
-	if os.path.isfile(ang) and os.path.getmtime(ang) >= os.path.getmtime(path) and read_ang_header(ang).get("cols", 0) > 1:
+	if os.path.isfile(ang) and os.path.getmtime(ang) >= os.path.getmtime(path) and usable_ang(ang):
 		return ang, "using %s (next to the .osc)" % os.path.basename(ang)
 	conv = os.path.join(config_dir(), "converted", os.path.basename(ang))
-	if os.path.isfile(conv) and os.path.getmtime(conv) >= os.path.getmtime(path) and read_ang_header(conv).get("cols", 0) > 1:
+	if os.path.isfile(conv) and os.path.getmtime(conv) >= os.path.getmtime(path) and usable_ang(conv):
 		return conv, "using %s (converted before)" % conv
 	sys.path.insert(0, HERE)
 	try:
 		import osc2ang
 	finally:
 		sys.path.remove(HERE)
-	if os.path.exists(ang) and read_ang_header(ang).get("cols", 0) <= 1 and os.path.getmtime(ang) >= os.path.getmtime(path):
-		pass  # our own earlier conversion without a usable scan size: convert again in its place
+	if os.path.exists(ang) and not usable_ang(ang) and os.path.getmtime(ang) >= os.path.getmtime(path):
+		pass  # our own earlier, faulty conversion: convert again in its place
 	elif os.path.exists(ang) or not os.access(os.path.dirname(path) or ".", os.W_OK):
 		d = os.path.join(config_dir(), "converted")
 		os.makedirs(d, exist_ok=True)

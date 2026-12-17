@@ -174,11 +174,14 @@ def read_osc(path):
 		flat.byteswap()
 	rows = [flat[k * width:(k + 1) * width].tolist() for k in range(count)]
 	nphases, invalid, hexgrid = len(phases), 0, False
+	# Newer OSC files number phases from 0, older ones (like the .ang) from 1: shift
+	# only when the stored numbers are 0-based, i.e. none of them reaches the phase count.
+	shift = 1 if nphases > 1 and max((r[7] for r in rows), default=0) < nphases else 0
 	for r in rows:
 		if width >= 13:
 			r[10], r[12] = r[12], r[10]       # OSC stores PRIAS top strip first
-		if nphases > 1 and r[7] >= 0:
-			r[7] += 1                         # OSC phases are 0-based; ANG multiphase from 1
+		if shift and r[7] >= 0:
+			r[7] += 1
 		if r[5] < 0:                          # IQ -1 flags a point without a pattern
 			r[5] = r[6] = 0.0
 			invalid += 1
