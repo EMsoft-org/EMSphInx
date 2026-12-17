@@ -429,7 +429,11 @@ def parallel_upload(local, name, size, dest, streams, log):
 	elif log:
 		log("%s: resuming (%s of %s already there)" % (name, fmt_bytes(sum(d - a for a, e, d in ranges)), fmt_bytes(size)))
 	# one test connection first: without key based login (e.g. a password typed in a console) this fails at once
-	t = subprocess.run(["ssh"] + ssh_direct() + [target(), "true"], capture_output=True, timeout=60)
+	for wait in (5, 15, 30, 0):
+		t = subprocess.run(["ssh"] + ssh_direct() + [target(), "true"], capture_output=True, timeout=60)
+		if not wait or not refused(t.returncode, t.stderr.decode(errors="replace")):
+			break
+		time.sleep(wait)
 	if t.returncode != 0:
 		raise ParallelUnavailable("an extra ssh connection needs a login: " + (t.stderr.decode(errors="replace").strip().splitlines() or ["?"])[-1])
 	lock = threading.Lock()
@@ -596,7 +600,11 @@ def write_remote_file(path, text):
 		return
 	args = ["ssh"] + ssh_base() + [target(), "cat > " + rpath(path)]
 	# bytes, not text: in text mode Windows would send \r\n line endings, which the cluster programs don't accept
-	p = subprocess.run(args, input=text.replace("\r\n", "\n").encode("utf-8"), capture_output=True, timeout=60)
+	for wait in (5, 15, 30, 60, 0):
+		p = subprocess.run(args, input=text.replace("\r\n", "\n").encode("utf-8"), capture_output=True, timeout=60)
+		if not wait or not refused(p.returncode, p.stderr.decode(errors="replace")):
+			break
+		time.sleep(wait)  # the cluster refused the connection: nothing was written yet
 	if p.returncode != 0:
 		raise RemoteError("couldn't write %s: %s" % (path, p.stderr.decode(errors="replace").strip()))
 
@@ -1097,13 +1105,19 @@ def find_scan_file(pat):
 				return pat + ext
 		pat += ".folder"  # so splitext below keeps the whole folder name
 	d = os.path.dirname(pat)
-	for ext in (".ang", ".osc"):
+	for ext in (".ang", ".osc", ".ANG", ".OSC"):  # same name first: .ang, else .osc
 		guess = os.path.splitext(pat)[0] + ext
 		if os.path.isfile(guess):
 			return guess
-		found = [f for f in os.listdir(d or ".") if f.lower().endswith(ext) and not f.endswith("_sphinx.ang")]
-		if len(found) == 1:
-			return os.path.join(d, found[0])
+	# otherwise the folder's only scan (an .osc and the .ang converted from it count as one)
+	scans = {}
+	for f in os.listdir(d or "."):
+		stem, ext = os.path.splitext(f)
+		if ext.lower() in (".ang", ".osc") and not stem.endswith("_sphinx"):
+			scans.setdefault(stem, {})[ext.lower()] = f
+	if len(scans) == 1:
+		only = list(scans.values())[0]
+		return os.path.join(d, only.get(".ang") or only[".osc"])
 	return ""
 
 
@@ -1220,8 +1234,7 @@ def act_submit_batch(p):
 				except Exception as e:
 					# the cluster refused new connections for a while (often right after a big upload): wait, then
 					# try this scan again; uploads resume where they stopped
-					if attempt < 3 and "not connected to" in str(e) and ("Connection reset" in str(e) or "Connection closed" in str(e)
-																	   or "kex_exchange" in str(e)):
+					if attempt < 3 and any(k in str(e) for k in ("kex_exchange", "Connection reset", "Connection closed")):
 						log("%s: the cluster refused the connection; trying again in %d s" % (name, 60 * (attempt + 1)))
 						time.sleep(60 * (attempt + 1))
 						continue
