@@ -378,7 +378,7 @@ namespace fft {
 #ifdef EM_USE_F
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<float>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		signal(SIGILL, &detail::Wisdom<     float >::IllegalInstructionHandler);//switch to custom illegal instruction handler
 		const bool imported = fftwf_import_wisdom_from_filename(fn);//try to read wisdom
@@ -388,16 +388,16 @@ namespace fft {
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftwf_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<float>(char const * fn) {if(!fftwf_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftwf_forget_wisdom();}
+	template <> inline void clearWisdom<float>() {fftwf_forget_wisdom();}
 #endif
 
 #ifdef EM_USE_D
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<double>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		signal(SIGILL, &detail::Wisdom<     double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
 		const bool imported = fftw_import_wisdom_from_filename (fn);//try to read wisdom
@@ -407,17 +407,17 @@ namespace fft {
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftw_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<double>(char const * fn) {if(!fftw_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftw_forget_wisdom();}
+	template <> inline void clearWisdom<double>() {fftw_forget_wisdom();}
 
 #endif
 
 #ifdef EM_USE_L
 	//@brief   : load FFT wisdom
 	//@param fn: file to import wisdom from
-	template <typename Real> void loadWisdom(char const * fn) {
+	template <> inline void loadWisdom<long double>(char const * fn) {
 		if(!detail::fileExists(fn)) throw std::runtime_error("wisdom file doesn't exist");
 		signal(SIGILL, &detail::Wisdom<long double>::IllegalInstructionHandler);//switch to custom illegal instruction handler
 		const bool imported = fftwl_import_wisdom_from_filename(fn);//try to read wisdom
@@ -427,10 +427,10 @@ namespace fft {
 
 	//@brief   : export FFT wisdom
 	//@param fn: file to export wisdom to
-	template <typename Real> void saveWisdom(char const * fn) {if(!fftwl_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
+	template <> inline void saveWisdom<long double>(char const * fn) {if(!fftwl_export_wisdom_to_filename(fn)) throw std::runtime_error("failed to write wisdom");}
 
 	//@brief: remove FFT wisdom
-	template <typename Real> void clearWisdom() {fftwl_forget_wisdom();}
+	template <> inline void clearWisdom<long double>() {fftwl_forget_wisdom();}
 #endif
 
 	//@brief: find the closest FFT size that is fast
@@ -660,7 +660,7 @@ namespace fft {
 	//@param dx     : frequency of YZ planes with non zero elements
 #ifdef EM_USE_F
 	template <> void SepRealFFT3D<     float >::inverse(std::complex<     float >* spectra,      float * signal, const size_t dx) const {
-		const int delta = (int)delta;
+		const int delta = (int)dx;
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
 			fftwf_execute_dft(pZ.p, (fftwf_complex*)spectra + i, (fftwf_complex*)signal     );
 			fftwf_execute_dft(pY.p, (fftwf_complex*)signal     , (fftwf_complex*)spectra + i);
@@ -682,8 +682,8 @@ namespace fft {
 	template <> void SepRealFFT3D<long double>::inverse(std::complex<long double>* spectra, long double* signal, const size_t dx) const {
 		const int delta = (int)dx;
 		for(int i = 0; i < vH; i+= delta) {//loop over yz planes doing 2d transforms
-			fftwf_execute_dft(pZ.p, (fftwl_complex*)spectra + i, (fftwl_complex*)signal     );
-			fftwf_execute_dft(pY.p, (fftwl_complex*)signal     , (fftwl_complex*)spectra + i);
+			fftwl_execute_dft(pZ.p, (fftwl_complex*)spectra + i, (fftwl_complex*)signal     );
+			fftwl_execute_dft(pY.p, (fftwl_complex*)signal     , (fftwl_complex*)spectra + i);
 		}
 		for(int i = 0; i < vH; i++) fftwl_execute_dft_c2r(pX.p, (fftwl_complex*)spectra + vN * vH * i, signal + vN * vN * i);//loop up xy planes doing batches of 1d c2r transforms, does 1 extra plane for extraction of 3x3x3 neighborhood at upper glide
 	}

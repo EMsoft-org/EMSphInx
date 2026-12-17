@@ -362,6 +362,29 @@ namespace emsphinx {
 				}
 			}
 
+			//@brief: convert an array to another precision (complex values are converted as pairs of reals)
+			template <typename To, typename From>
+			__global__ void convertKernel(From const * in, const size_t n, To * out) {
+				for(size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) out[i] = (To)in[i];
+			}
+
+			//@brief      : convert device data to another precision (on a stream)
+			//@param in   : input values
+			//@param n    : number of values
+			//@param out  : output values
+			//@param strm : stream
+			template <typename To, typename From>
+			void convert(From const * in, const size_t n, To * out, cudaStream_t strm = 0) {
+				if(0 == n) return;
+				convertKernel<To, From><<<gridFor(n, 256), 256, 0, strm>>>(in, n, out);
+				check(cudaGetLastError(), "precision conversion");
+			}
+
+			template <typename To, typename From>
+			void convert(gm::Cplx<From> const * in, const size_t n, gm::Cplx<To> * out, cudaStream_t strm = 0) {
+				convert<To, From>((From const*)in, 2 * n, (To*)out, strm);
+			}
+
 		}//anonymous namespace
 
 		////////////////////////////////////////////////////////////////////////
@@ -376,6 +399,8 @@ namespace emsphinx {
 				DevBuf< gm::Cplx<Real> > flm2;//reference^2 harmonics (normalized only)
 				DevBuf< gm::Cplx<Real> > mlm ;//window harmonics (normalized only)
 				DevBuf< Real           > rDen;//reciprocal normalization (normalized only)
+				DevBuf< gm::Cplx<float>> fmF ;//single precision FM table (mixed precision only)
+				DevBuf< float          > rDenF;//single precision reciprocal normalization (mixed precision, normalized only)
 				bool                     mir ;
 				int                      nf  ;
 				bool                     norm;
@@ -388,6 +413,8 @@ namespace emsphinx {
 			size_t                               bwP ;
 			DevBuf<Real>                         wig ;//d^j_{k,m}(pi/2) transposed table
 			DevBuf<Real>                         pE, pW, pB;//tables for wigner recursion
+			DevBuf<float>                        wigF;//single precision copy of wig (mixed precision only)
+			bool                                 low = false;//mixed precision: the correlation grid (GEMMs, FFTs, peak search) in single precision
 			std::vector< std::unique_ptr<Phase> > phases;
 
 			size_t gridLen() const {return bwP * slP * slP;}
@@ -396,7 +423,7 @@ namespace emsphinx {
 		};
 
 		template <typename Real>
-		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int device, const Tables<Real>& tbl, const std::vector< PhaseSpec<Real> >& phases) {
+		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int device, const Tables<Real>& tbl, const std::vector< PhaseSpec<Real> >& phases, const bool lowPrecision) {
 			if(phases.empty()) throw std::runtime_error("no phases for GPU indexing");
 			const size_t bw = tbl.bw;
 			if(tbl.slP < 2 * bw - 1) throw std::runtime_error("cross correlation grid too small for bandwidth");
@@ -407,6 +434,7 @@ namespace emsphinx {
 			d->bw  = bw;
 			d->slP = tbl.slP;
 			d->bwP = d->slP / 2 + 1;
+			d->low = lowPrecision && sizeof(Real) > sizeof(float);//already single precision otherwise
 
 			//wigner tables (built on the host exactly as the CPU implementation does)
 			d->wig.upload(tbl.wig.data(), tbl.wig.size());
@@ -433,7 +461,19 @@ namespace emsphinx {
 				p->fm.resize(bw * bw * bw);
 				buildFmKernel<Real><<<gridFor(bw * bw * bw, 256), 256>>>(p->flm.ptr, d->wig.ptr, bw, p->fm.ptr);
 				check(cudaGetLastError(), "building reference tables");
+				if(d->low) {//tables are built in full precision, then rounded once
+					p->fmF.resize(bw * bw * bw);
+					convert<float, Real>(p->fm.ptr, bw * bw * bw, p->fmF.ptr);
+					if(ps.normalized) {
+						p->rDenF.resize(ps.rDen.size());
+						convert<float, Real>(p->rDen.ptr, ps.rDen.size(), p->rDenF.ptr);
+					}
+				}
 				d->phases.push_back(std::move(p));
+			}
+			if(d->low) {
+				d->wigF.resize(tbl.wig.size());
+				convert<float, Real>(d->wig.ptr, tbl.wig.size(), d->wigF.ptr);
 			}
 			check(cudaDeviceSynchronize(), "uploading phase data");
 			return d;
@@ -443,6 +483,129 @@ namespace emsphinx {
 		//                               Engine                               //
 		////////////////////////////////////////////////////////////////////////
 
+		//@brief: work space + FFT plans of the cross correlation grid in precision C
+		template <typename C>
+		struct Pipe {
+			DevBuf< gm::Cplx<C> >      gln ;//spectra in precision C (only when C differs from the input precision)
+			DevBuf< gm::Cplx<C> >      gn  ;
+			DevBuf< gm::Cplx<C> >      cm  ;
+			DevBuf< gm::Cplx<C> >      fxc ;
+			DevBuf< C           >      xc  ;
+			DevBuf< C           >      pv  ;
+			DevBuf< uint64_t    >      pi  ;
+			DevBuf< Peak<C>     >      pk  ;
+			HostBuf< Peak<C>    >      hPk ;
+			cufftHandle                c2r = 0;
+			std::map<int, cufftHandle> c2c;//2D plans for each rotational symmetry
+
+			void destroy() {
+				for(auto& p : c2c) cufftDestroy(p.second);
+				c2c.clear();
+				if(c2r) cufftDestroy(c2r);
+				c2r = 0;
+			}
+
+			//@brief: bytes needed per pattern of batch
+			static size_t bytesPerPattern(const size_t bw, const size_t slP, const size_t bwP, const size_t kc, const size_t nPrt, const size_t nPhs, const bool ownGln) {
+				return sizeof(gm::Cplx<C>) * ((ownGln ? bw * bw : 0) //gln copy
+				                            + kc * 2 * bw * bw * 2 //gn + cm
+				                            + slP * slP * bwP     )//fxc
+				     + sizeof(C) * (bwP * slP * slP + 64)          //xc (padded stride)
+				     + (sizeof(C) + sizeof(uint64_t)) * nPrt       //arg max partials
+				     + sizeof(Peak<C>) * nPhs * 2;                 //peaks (device + host)
+			}
+
+			//@brief: allocate work space and build plans
+			template <typename Real>
+			void setup(const DeviceData<Real>& d, const size_t maxBatch, const size_t kc, const unsigned int nPrt, const bool ownGln, cudaStream_t strm) {
+				const size_t bw = d.bw;
+				if(ownGln) gln.resize(maxBatch * bw * bw);
+				gn  .resize(kc * maxBatch * 2 * bw * bw);
+				cm  .resize(kc * maxBatch * 2 * bw * bw);
+				fxc .resize(maxBatch * d.fxcLen());
+				xc  .resize(maxBatch * d.gridStr());
+				pv  .resize(maxBatch * nPrt);
+				pi  .resize(maxBatch * nPrt);
+				pk  .resize(maxBatch * d.phases.size());
+				hPk .resize(maxBatch * d.phases.size());
+
+				//FFT plans (mirroring the advanced layouts of fft::SepRealFFT3D)
+				const int slP = (int)d.slP;
+				const int bwP = (int)d.bwP;
+				{
+					int n[1]  = {slP};
+					int ib[1] = {bwP};
+					int ob[1] = {slP};
+					check(cufftPlanMany(&c2r, 1, n, ib, 1, bwP, ob, 1, slP, Lib<C>::c2r, bwP * slP), "real FFT plan");
+					check(cufftSetStream(c2r, strm), "real FFT stream");
+				}
+				for(const auto& p : d.phases) {
+					if(c2c.count(p->nf)) continue;
+					int n[2]  = {slP, slP};
+					int nb[2] = {slP, slP};
+					const int cols = (bwP + p->nf - 1) / p->nf;//skip columns that are systemic zeros from rotational symmetry
+					cufftHandle h;
+					check(cufftPlanMany(&h, 2, n, nb, bwP, p->nf, nb, bwP, p->nf, Lib<C>::c2c, cols), "complex FFT plan");
+					check(cufftSetStream(h, strm), "complex FFT stream");
+					c2c[p->nf] = h;
+				}
+			}
+
+			//@brief     : compute the cross correlation grid of the spectra with a phase and extract peaks
+			//@param g   : pattern spectra (np * bw * bw)
+			//@param fm  : FM table of the phase
+			//@param wig : wigner table
+			//@param rDen: reciprocal normalization (null for unnormalized correlation)
+			//@param nf  : rotational symmetry of the phase
+			//@param phs : index of the phase
+			//@param nPh : number of phases
+			template <typename Real>
+			void correlatePhase(const DeviceData<Real>& d, gm::Cplx<C> const * g, gm::Cplx<C> const * fm, C const * wig, C const * rDen, const int nf, const size_t phs, const size_t np, const size_t kc, const unsigned int nPrt, cublasHandle_t blas, cudaStream_t strm) {
+				const size_t bw   = d.bw;
+				const size_t slP  = d.slP;
+				const size_t bwP  = d.bwP;
+				const size_t vol  = d.fxcLen();
+				const size_t len  = d.gridLen();
+				const size_t xStr = d.gridStr();
+				const size_t rows = np * 2 * bw;
+
+				//zero spectra (systemic zeros and zero padding are never written)
+				check(cudaMemsetAsync(fxc.ptr, 0, sizeof(gm::Cplx<C>) * vol * np, strm), "zeroing spectra");
+
+				//build FFT of cross correlation slice by slice
+				for(size_t k0 = 0; k0 < bw; k0 += kc) {
+					const size_t kn = std::min(kc, bw - k0);
+					buildGnKernel<C><<<gridFor(kn * np * 2 * bw * bw, 256), 256, 0, strm>>>(g, wig, bw, k0, kn, np, gn.ptr);
+					check(cudaGetLastError(), "building pattern tables");
+					for(size_t kk = 0; kk < kn; kk++) {
+						const size_t k = k0 + kk;
+						//C^T (m x rows) = FM_k^T (m x j) * GN_k (j x rows), restricted to j >= k (everything below is a systemic zero)
+						check(Lib<C>::gemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, (int)bw, (int)rows, (int)(bw - k),
+						                   fm + k * bw * bw + k, (int)bw,
+						                   gn.ptr + kk * rows * bw + k, (int)bw,
+						                   cm.ptr + kk * rows * bw, (int)bw), "spectra GEMM");
+					}
+					scatterKernel<C><<<gridFor(kn * np * bw * bw, 256), 256, 0, strm>>>(cm.ptr, bw, k0, kn, np, slP, bwP, fxc.ptr);
+					check(cudaGetLastError(), "scattering spectra");
+				}
+
+				//inverse FFT (z and y complex transforms of non zero columns, then real transforms along x for the lower half of euler space)
+				cufftHandle p2 = c2c.at(nf);
+				for(size_t p = 0; p < np; p++) {
+					const cufftResult e2 = Lib<C>::execC2C(p2 , fxc.ptr + p * vol                 );
+					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
+					const cufftResult e1 = Lib<C>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
+					if(CUFFT_SUCCESS != e1) check(e1, ("1D inverse real FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
+				}
+
+				//arg max and neighborhood extraction
+				peakPartialKernel<C><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, rDen, len, xStr, pv.ptr, pi.ptr);
+				check(cudaGetLastError(), "peak search");
+				peakFinalKernel<C><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, rDen, len, xStr, slP, bwP, pk.ptr, d.phases.size(), phs);
+				check(cudaGetLastError(), "peak extraction");
+			}
+		};
+
 		template <typename Real>
 		struct Engine<Real>::Impl {
 			std::shared_ptr< DeviceData<Real> > dd;
@@ -451,21 +614,13 @@ namespace emsphinx {
 			unsigned int                        nPrt;//partial blocks per pattern for arg max
 			cudaStream_t                        strm = nullptr;
 			cublasHandle_t                      blas = nullptr;
-			cufftHandle                         c2r  = 0;
-			std::map<int, cufftHandle>          c2c;//2D plans for each rotational symmetry
 
 			size_t                              nSpec = 0;//number of spectra currently uploaded
 
-			DevBuf< gm::Cplx<Real> >            gln ;
-			DevBuf< gm::Cplx<Real> >            gn  ;
-			DevBuf< gm::Cplx<Real> >            cm  ;
-			DevBuf< gm::Cplx<Real> >            fxc ;
-			DevBuf< Real           >            xc  ;
-			DevBuf< Real           >            pv  ;
-			DevBuf< uint64_t       >            pi  ;
-			DevBuf< Peak<Real>     >            pk  ;
+			DevBuf< gm::Cplx<Real> >            gln ;//spectra in full precision (refinement always uses these)
 			HostBuf< gm::Cplx<Real> >           hGln;
-			HostBuf< Peak<Real>     >           hPk ;
+			Pipe<Real>                          pd  ;//correlation grid in full precision
+			Pipe<float>                         pf  ;//correlation grid in single precision (mixed precision)
 
 			//refinement work space
 			DevBuf< EvalJob<Real>          >    jobs;
@@ -481,72 +636,23 @@ namespace emsphinx {
 			~Impl() {
 				if(0 != dd.get()) {
 					cudaSetDevice(dd->dev);
-					for(auto& p : c2c) cufftDestroy(p.second);
-					if(c2r ) cufftDestroy(c2r);
+					pd.destroy();
+					pf.destroy();
 					if(blas) cublasDestroy(blas);
 					if(strm) cudaStreamDestroy(strm);
 				}
 			}
 
 			//@brief: bytes needed per pattern of batch
-			static size_t bytesPerPattern(const size_t bw, const size_t slP, const size_t bwP, const size_t kc, const size_t nPrt, const size_t nPhs) {
-				return sizeof(gm::Cplx<Real>) * (bw * bw            //gln
-				                               + kc * 2 * bw * bw * 2//gn + cm
-				                               + slP * slP * bwP    )//fxc
-				     + sizeof(Real) * (bwP * slP * slP + 64)         //xc (padded stride)
-				     + (sizeof(Real) + sizeof(uint64_t)) * nPrt      //arg max partials
-				     + sizeof(Peak<Real>) * nPhs * 2;                //peaks (device + host)
+			size_t bytesPerPattern() const {
+				const DeviceData<Real>& d = *dd;
+				const size_t nPh = d.phases.size();
+				const size_t gl  = sizeof(gm::Cplx<Real>) * d.bw * d.bw * 2;//full precision spectra (device + host)
+				if(d.low) return gl + sizeof(Peak<Real>) * nPh + Pipe<float>::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, true );
+				else      return gl                            + Pipe<Real >::bytesPerPattern(d.bw, d.slP, d.bwP, kc, nPrt, nPh, false);
 			}
 
 			void sync() {check(cudaStreamSynchronize(strm), "stream synchronize");}
-
-			//@brief: compute the cross correlation grid of the uploaded spectra with a phase and extract peaks
-			void correlatePhase(const size_t phs, const size_t np) {
-				const DeviceData<Real>& d = *dd;
-				const typename DeviceData<Real>::Phase& ph = *d.phases[phs];
-				const size_t bw   = d.bw;
-				const size_t slP  = d.slP;
-				const size_t bwP  = d.bwP;
-				const size_t vol  = d.fxcLen();
-				const size_t len  = d.gridLen();
-				const size_t xStr = d.gridStr();
-				const size_t rows = np * 2 * bw;
-
-				//zero spectra (systemic zeros and zero padding are never written)
-				check(cudaMemsetAsync(fxc.ptr, 0, sizeof(gm::Cplx<Real>) * vol * np, strm), "zeroing spectra");
-
-				//build FFT of cross correlation slice by slice
-				for(size_t k0 = 0; k0 < bw; k0 += kc) {
-					const size_t kn = std::min(kc, bw - k0);
-					buildGnKernel<Real><<<gridFor(kn * np * 2 * bw * bw, 256), 256, 0, strm>>>(gln.ptr, d.wig.ptr, bw, k0, kn, np, gn.ptr);
-					check(cudaGetLastError(), "building pattern tables");
-					for(size_t kk = 0; kk < kn; kk++) {
-						const size_t k = k0 + kk;
-						//C^T (m x rows) = FM_k^T (m x j) * GN_k (j x rows), restricted to j >= k (everything below is a systemic zero)
-						check(Lib<Real>::gemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, (int)bw, (int)rows, (int)(bw - k),
-						                      ph.fm.ptr + k * bw * bw + k, (int)bw,
-						                      gn.ptr + kk * rows * bw + k, (int)bw,
-						                      cm.ptr + kk * rows * bw, (int)bw), "spectra GEMM");
-					}
-					scatterKernel<Real><<<gridFor(kn * np * bw * bw, 256), 256, 0, strm>>>(cm.ptr, bw, k0, kn, np, slP, bwP, fxc.ptr);
-					check(cudaGetLastError(), "scattering spectra");
-				}
-
-				//inverse FFT (z and y complex transforms of non zero columns, then real transforms along x for the lower half of euler space)
-				cufftHandle p2 = c2c.at(ph.nf);
-				for(size_t p = 0; p < np; p++) {
-					const cufftResult e2 = Lib<Real>::execC2C(p2 , fxc.ptr + p * vol                 );
-					if(CUFFT_SUCCESS != e2) check(e2, ("2D inverse FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
-					const cufftResult e1 = Lib<Real>::execC2R(c2r, fxc.ptr + p * vol, xc.ptr + p * xStr);
-					if(CUFFT_SUCCESS != e1) check(e1, ("1D inverse real FFT (pattern " + std::to_string(p) + " of " + std::to_string(np) + ")").c_str());
-				}
-
-				//arg max and neighborhood extraction
-				peakPartialKernel<Real><<<dim3(nPrt, (unsigned int)np), PeakBlock, 0, strm>>>(xc.ptr, ph.rDen.ptr, len, xStr, pv.ptr, pi.ptr);
-				check(cudaGetLastError(), "peak search");
-				peakFinalKernel<Real><<<(unsigned int)np, PeakBlock, 0, strm>>>(pv.ptr, pi.ptr, nPrt, xc.ptr, ph.rDen.ptr, len, xStr, slP, bwP, pk.ptr, d.phases.size(), phs);
-				check(cudaGetLastError(), "peak extraction");
-			}
 
 			//@brief: evaluate a list of jobs (partial sums in part)
 			int launchEval(const size_t n, const bool der) {
@@ -581,53 +687,26 @@ namespace emsphinx {
 			check(cublasSetStream(impl->blas, impl->strm), "cuBLAS stream");
 
 			//choose batch size from free memory if needed
-			const size_t perPat = Impl::bytesPerPattern(d.bw, d.slP, d.bwP, impl->kc, impl->nPrt, d.phases.size());
+			const size_t perPat = impl->bytesPerPattern();
 			if(0 == maxBatch) {
 				size_t freeMem = 0, totMem = 0;
 				check(cudaMemGetInfo(&freeMem, &totMem), "cudaMemGetInfo");
 				const size_t budget = (size_t)(double(freeMem) * 0.75) / std::max<size_t>(share, 1);
-				const size_t reserve = sizeof(gm::Cplx<Real>) * d.fxcLen() * 2;//cuFFT work space + slack
+				const size_t reserve = (d.low ? sizeof(gm::Cplx<float>) : sizeof(gm::Cplx<Real>)) * d.fxcLen() * 2;//cuFFT work space + slack
 				maxBatch = budget > reserve ? (budget - reserve) / perPat : 0;
 				maxBatch = std::min<size_t>(maxBatch, 64);
 				if(0 == maxBatch) throw std::runtime_error("insufficient GPU memory for even a single pattern");
 			}
 			impl->maxB = maxBatch;
 
-			//allocate work space
+			//allocate work space and build FFT plans
 			const size_t bw = d.bw;
 			impl->gln .resize(maxBatch * bw * bw);
-			impl->gn  .resize(impl->kc * maxBatch * 2 * bw * bw);
-			impl->cm  .resize(impl->kc * maxBatch * 2 * bw * bw);
-			impl->fxc .resize(maxBatch * d.fxcLen());
-			impl->xc  .resize(maxBatch * d.gridStr());
-			impl->pv  .resize(maxBatch * impl->nPrt);
-			impl->pi  .resize(maxBatch * impl->nPrt);
-			impl->pk  .resize(maxBatch * d.phases.size());
 			impl->hGln.resize(maxBatch * bw * bw);
-			impl->hPk .resize(maxBatch * d.phases.size());
 			impl->nAct.resize(1);
 			impl->hAct.resize(1);
-
-			//build FFT plans (mirroring the advanced layouts of fft::SepRealFFT3D)
-			const int slP = (int)d.slP;
-			const int bwP = (int)d.bwP;
-			{
-				int n[1]  = {slP};
-				int ib[1] = {bwP};
-				int ob[1] = {slP};
-				check(cufftPlanMany(&impl->c2r, 1, n, ib, 1, bwP, ob, 1, slP, Lib<Real>::c2r, bwP * slP), "real FFT plan");
-				check(cufftSetStream(impl->c2r, impl->strm), "real FFT stream");
-			}
-			for(const auto& p : d.phases) {
-				if(impl->c2c.count(p->nf)) continue;
-				int n[2]  = {slP, slP};
-				int nb[2] = {slP, slP};
-				const int cols = (bwP + p->nf - 1) / p->nf;//skip columns that are systemic zeros from rotational symmetry
-				cufftHandle h;
-				check(cufftPlanMany(&h, 2, n, nb, bwP, p->nf, nb, bwP, p->nf, Lib<Real>::c2c, cols), "complex FFT plan");
-				check(cufftSetStream(h, impl->strm), "complex FFT stream");
-				impl->c2c[p->nf] = h;
-			}
+			if(d.low) impl->pf.setup(d, maxBatch, impl->kc, impl->nPrt, true , impl->strm);
+			else      impl->pd.setup(d, maxBatch, impl->kc, impl->nPrt, false, impl->strm);
 		}
 
 		template <typename Real> Engine<Real>::~Engine() {}
@@ -636,6 +715,7 @@ namespace emsphinx {
 		template <typename Real> size_t Engine<Real>::numPhases() const {return impl->dd->phases.size();}
 		template <typename Real> int    Engine<Real>::device   () const {return impl->dd->dev;}
 		template <typename Real> size_t Engine<Real>::cubeSize () const {return impl->dd->slP;}
+		template <typename Real> bool   Engine<Real>::mixedPrecision() const {return impl->dd->low;}
 
 		template <typename Real>
 		void Engine<Real>::correlate(std::complex<Real> const * gln, const size_t cnt, Peak<Real> * pk) {
@@ -647,11 +727,30 @@ namespace emsphinx {
 			std::copy((gm::Cplx<Real> const*)gln, (gm::Cplx<Real> const*)gln + nSp, impl->hGln.ptr);
 			check(cudaMemcpyAsync(impl->gln.ptr, impl->hGln.ptr, nSp * sizeof(gm::Cplx<Real>), cudaMemcpyHostToDevice, impl->strm), "uploading spectra");
 			impl->nSpec = cnt;
-			for(size_t p = 0; p < d.phases.size(); p++) impl->correlatePhase(p, cnt);
-			const size_t nPk = cnt * d.phases.size();
-			check(cudaMemcpyAsync(impl->hPk.ptr, impl->pk.ptr, nPk * sizeof(Peak<Real>), cudaMemcpyDeviceToHost, impl->strm), "downloading peaks");
-			impl->sync();
-			std::copy(impl->hPk.ptr, impl->hPk.ptr + nPk, pk);
+			Impl& I = *impl;
+			const size_t nPh = d.phases.size();
+			const size_t nPk = cnt * nPh;
+			if(d.low) {
+				convert<float, Real>(I.gln.ptr, nSp, I.pf.gln.ptr, I.strm);
+				for(size_t p = 0; p < nPh; p++) {
+					const typename DeviceData<Real>::Phase& ph = *d.phases[p];
+					I.pf.correlatePhase(d, I.pf.gln.ptr, ph.fmF.ptr, d.wigF.ptr, ph.norm ? ph.rDenF.ptr : nullptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
+				}
+				check(cudaMemcpyAsync(I.pf.hPk.ptr, I.pf.pk.ptr, nPk * sizeof(Peak<float>), cudaMemcpyDeviceToHost, I.strm), "downloading peaks");
+				I.sync();
+				for(size_t i = 0; i < nPk; i++) {
+					pk[i].idx = I.pf.hPk.ptr[i].idx;
+					for(int j = 0; j < 27; j++) pk[i].nh[j] = (Real)I.pf.hPk.ptr[i].nh[j];
+				}
+			} else {
+				for(size_t p = 0; p < nPh; p++) {
+					const typename DeviceData<Real>::Phase& ph = *d.phases[p];
+					I.pd.correlatePhase(d, I.gln.ptr, ph.fm.ptr, d.wig.ptr, ph.rDen.ptr, ph.nf, p, cnt, I.kc, I.nPrt, I.blas, I.strm);
+				}
+				check(cudaMemcpyAsync(I.pd.hPk.ptr, I.pd.pk.ptr, nPk * sizeof(Peak<Real>), cudaMemcpyDeviceToHost, I.strm), "downloading peaks");
+				I.sync();
+				std::copy(I.pd.hPk.ptr, I.pd.hPk.ptr + nPk, pk);
+			}
 		}
 
 		template <typename Real>
@@ -780,8 +879,8 @@ namespace emsphinx {
 		template struct DeviceData<double>;
 		template class  Engine    <float >;
 		template class  Engine    <double>;
-		template std::shared_ptr< DeviceData<float > > makeDeviceData<float >(const int, const Tables<float >&, const std::vector< PhaseSpec<float > >&);
-		template std::shared_ptr< DeviceData<double> > makeDeviceData<double>(const int, const Tables<double>&, const std::vector< PhaseSpec<double> >&);
+		template std::shared_ptr< DeviceData<float > > makeDeviceData<float >(const int, const Tables<float >&, const std::vector< PhaseSpec<float > >&, const bool);
+		template std::shared_ptr< DeviceData<double> > makeDeviceData<double>(const int, const Tables<double>&, const std::vector< PhaseSpec<double> >&, const bool);
 
 	}//gpu
 

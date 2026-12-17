@@ -11,13 +11,14 @@
 #
 # What is checked:
 #   1. TestGpuMath, TestGpuBatch          (CPU only: GPU math and batching logic vs the original code)
-#   2. TestGpuXCorr at several bandwidths (GPU vs CPU correlation + refinement)
+#   2. TestGpuXCorr at several bandwidths (GPU vs CPU correlation + refinement), in double and in
+#      mixed precision (--gpu-float: single precision cross correlation grid)
 #   3. a synthetic EDAX scan (.up1 + .ang) simulated from the bundled Ni master pattern, indexed with
 #      normalized / unnormalized correlation, with / without refinement:
-#        CPU vs known orientations, GPU vs CPU, CPU vs --baseline
+#        CPU vs known orientations, GPU vs CPU, GPU --gpu-float vs GPU, CPU vs --baseline
 #      and a very noisy synthetic scan indexed without averaging, with NPAR and with NLPAR
 #      (averaging must reduce misindexed points, NLPAR at least as much as NPAR)
-#   4. optional real scans: GPU vs CPU
+#   4. optional real scans: GPU vs CPU, GPU --gpu-float vs GPU
 # Exit code: 0 all passed, 1 something failed. A summary table is printed at the end.
 set -uo pipefail
 
@@ -92,6 +93,7 @@ index() {  # nml mode(cpu/gpu) tag
 	setkey "$tmp" qualmap "$tag-qual.png"
 	sed -i "s#^\(\s*nthread\s*=\s*\)[^,/ ]*#\1$THREADS#I" "$tmp"
 	local cmd=("$EXE" "--$mode" "$tmp")
+	[[ "$mode" == "gpu-float" ]] && cmd=("$EXE" --gpu --gpu-float "$tmp")
 	[[ "$mode" == "base" ]] && cmd=("$BASE" "$tmp") # the original program has no backend options
 	echo "== ${cmd[*]}" >> "$LOG"
 	rm -f "$dir/$tag.ang"
@@ -117,6 +119,8 @@ run_test "TestGpuBatch (batch driver on CPU)" "$T/TestGpuBatch"
 if [[ -x "$T/TestGpuXCorr" ]]; then
 	if [[ $QUICK -eq 1 ]]; then SIZES="53:64"; else SIZES="53:256 68:128 88:64 128:16"; fi
 	for s in $SIZES; do run_test "TestGpuXCorr bw=${s%%:*} n=${s##*:}" "$T/TestGpuXCorr" "${s%%:*}" "${s##*:}"; done
+	if [[ $QUICK -eq 1 ]]; then SIZES="53:64"; else SIZES="53:256 88:64 150:8"; fi
+	for s in $SIZES; do run_test "TestGpuXCorr --gpu-float bw=${s%%:*} n=${s##*:}" "$T/TestGpuXCorr" "${s%%:*}" "${s##*:}" 0 float; done
 else
 	record "TestGpuXCorr" SKIP "not built (CPU only build)"
 fi
@@ -142,6 +146,12 @@ if "$T/MakeTestScan" "$SRC/data/Ni {20kV 75.7deg}.sht" "$SYN" $DIMS 0.05 7 >> "$
 			if [[ $GPU -eq 1 ]]; then
 				if index "$nml" gpu "$tag-gpu"; then
 					compare "synthetic $cfg: GPU vs CPU" "$SYN/$tag-gpu.ang" "$SYN/$tag-cpu.ang" 0.01 0.005 --metric-tol=1e-3
+					# mixed precision: single precision cross correlation grid, double precision refinement
+					if index "$nml" gpu-float "$tag-gpuf"; then
+						compare "synthetic $cfg: GPU --gpu-float vs GPU" "$SYN/$tag-gpuf.ang" "$SYN/$tag-gpu.ang" 0.1 0.005 --metric-tol=1e-3
+					else
+						record "synthetic $cfg: GPU --gpu-float" FAIL "IndexEBSD --gpu --gpu-float failed"
+					fi
 				else
 					record "synthetic $cfg: GPU" FAIL "IndexEBSD --gpu failed"
 				fi
@@ -220,6 +230,11 @@ for r in "${REAL[@]}"; do
 	if [[ $GPU -eq 1 ]]; then
 		if index "$dir/in.nml" gpu gpu; then
 			compare "$name: GPU vs CPU" "$dir/gpu.ang" "$dir/cpu.ang" 0.01 0.005 --metric-tol=1e-3
+			if index "$dir/in.nml" gpu-float gpuf; then
+				compare "$name: GPU --gpu-float vs GPU" "$dir/gpuf.ang" "$dir/gpu.ang" 0.1 0.005 --metric-tol=1e-3
+			else
+				record "$name: GPU --gpu-float" FAIL "IndexEBSD --gpu --gpu-float failed"
+			fi
 		else
 			record "$name: GPU" FAIL "IndexEBSD --gpu failed"
 		fi

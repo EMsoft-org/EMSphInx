@@ -55,7 +55,7 @@ cmake -S "$SRC" -B "$BUILD" \
 	-DEMSPHINX_BUILD_TESTS=ON \
 	"${DEPS[@]}"
 
-cmake --build "$BUILD" -j "${SLURM_CPUS_PER_TASK:-$(nproc)}" --target IndexEBSD TestGpuMath TestGpuBatch TestGpuXCorr MakeTestScan CompareMaps
+cmake --build "$BUILD" -j "${SLURM_CPUS_PER_TASK:-$(nproc)}" --target IndexEBSD JpgToUp1 TestGpuMath TestGpuBatch TestGpuXCorr MakeTestScan CompareMaps
 
 echo
 echo "built: $BUILD/IndexEBSD"

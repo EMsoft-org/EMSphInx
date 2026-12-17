@@ -97,6 +97,7 @@ try {
 		else if(is("--gpus"           )) {useGpu = gpuRequested = true; gpuOpt.devices   = emsphinx::gpu::parseDevices(value("--gpus"));}
 		else if(is("--gpu-batch"      )) {useGpu = gpuRequested = true; gpuOpt.batch     = (size_t)std::stoul(value("--gpu-batch"  ));}
 		else if(is("--gpu-streams"    )) {useGpu = gpuRequested = true; gpuOpt.perDevice = (size_t)std::stoul(value("--gpu-streams"));}
+		else if(arg == "--gpu-float"   ) {useGpu = gpuRequested = true; gpuOpt.lowPrec   = true;}
 		else if(arg == "--npar"        ) {nparCli  = 1;}
 		else if(is("--npar"           )) {nparCli  = std::stoi(value("--npar" ));}
 		else if(arg == "--nlpar"       ) {nlparCli = 3;}
@@ -118,6 +119,8 @@ try {
 		std::cout << "\t--gpus=0,1,...     : index on the listed GPUs (ordinals are relative to CUDA_VISIBLE_DEVICES)\n";
 		std::cout << "\t--gpu-batch=N      : maximum number of patterns per GPU batch (default: chosen from free GPU memory)\n";
 		std::cout << "\t--gpu-streams=N    : concurrent work queues per GPU (default: 2)\n";
+		std::cout << "\t--gpu-float        : faster GPU indexing: the cross correlation grid (GEMMs, FFTs, peak search) in single precision,\n";
+		std::cout << "\t                     tables, pattern spectra and refinement stay in double precision\n";
 		std::cout << "\t--threads=N        : number of CPU worker threads, overrides the namelist 'nthread' value (0 for all usable CPUs)\n";
 		std::cout << "\t--npar[=N]         : average each pattern with its neighbors before indexing ((2N+1)x(2N+1) window, default N=1)\n";
 		std::cout << "\t--nlpar[=N]        : non-local (similarity weighted) pattern averaging, search window (2N+1)x(2N+1), default N=3\n";
@@ -272,6 +275,7 @@ try {
 		for(const int d : devs) std::cout << "\tGPU " << d << "                : " << emsphinx::gpu::deviceDescription(d) << '\n';
 		std::cout << "\tGPU Engines          : " << idxData.gpuPool->size() << " (" << idxData.gpuPool->size() / std::max<size_t>(1, idxData.gpuPool->devices()) << " per device)\n";
 		std::cout << "\tGPU Batch Size       : " << idxData.gpuPool->maxBatch() << '\n';
+		std::cout << "\tGPU Precision        : " << (idxData.gpuPool->mixedPrecision() ? "mixed (single precision cross correlation, double precision refinement)" : "double") << '\n';
 	}
 	std::cout.flush();
 

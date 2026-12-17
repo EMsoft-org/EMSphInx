@@ -1434,7 +1434,8 @@ def slurm_time(hours):
 
 
 REPO_URL = "https://github.com/jvdm022/emsphinxcuda.git"
-BRANCH = "claude/great-goldberg-etnn26"
+# the cluster copy of EMSphInx: the Windows app installs the windows-edition branch, the Mac app the claude branch
+BRANCH = "windows-edition" if WINDOWS else "claude/great-goldberg-etnn26"
 
 
 def act_maint(p):

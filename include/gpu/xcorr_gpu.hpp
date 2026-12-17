@@ -83,9 +83,11 @@ namespace emsphinx {
 		//@param device: CUDA device ordinal
 		//@param tbl   : wigner tables / grid sizes
 		//@param phases: phases to index against
+		//@param low   : mixed precision: compute the cross correlation grid (GEMMs, FFTs and peak search) in single
+		//               precision, keep tables, spectra and refinement in Real (no effect when Real is float)
 		//@return      : shared handle to device resident data
 		template <typename Real>
-		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int device, const Tables<Real>& tbl, const std::vector< PhaseSpec<Real> >& phases);
+		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int device, const Tables<Real>& tbl, const std::vector< PhaseSpec<Real> >& phases, const bool low = false);
 
 		//@brief: a batched GPU correlation engine (owns a CUDA stream and work space), not thread safe (use one per host thread at a time)
 		template <typename Real>
@@ -124,6 +126,9 @@ namespace emsphinx {
 
 				//@brief : side length of the cross correlation grid
 				size_t cubeSize() const;
+
+				//@brief : is the cross correlation grid computed in single precision (with Real tables and refinement)
+				bool mixedPrecision() const;
 
 			private:
 				struct Impl;

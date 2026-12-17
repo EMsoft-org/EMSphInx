@@ -40,7 +40,8 @@ namespace emsphinx {
 			std::vector<int> devices  ;//CUDA device ordinals to use (empty for all visible devices)
 			size_t           perDevice;//engines (streams + work space) per device
 			size_t           batch    ;//maximum patterns per GPU batch (0 to choose automatically)
-			Options() : perDevice(2), batch(0) {}
+			bool             lowPrec  ;//mixed precision: single precision cross correlation grid, double precision tables + refinement
+			Options() : perDevice(2), batch(0), lowPrec(false) {}
 		};
 
 		//@brief    : extract the reference data needed by the GPU from a CPU indexer
@@ -111,7 +112,7 @@ namespace emsphinx {
 					const Tables<Real> tbl = buildTables<Real>(idx.mBw);
 					const std::vector< PhaseSpec<Real> > specs = phaseSpecs(idx);
 					std::vector< std::shared_ptr< DeviceData<Real> > > data;
-					for(const int d : opt.devices) data.push_back(makeDeviceData<Real>(d, tbl, specs));
+					for(const int d : opt.devices) data.push_back(makeDeviceData<Real>(d, tbl, specs, opt.lowPrec));
 
 					//interleave devices so that consecutive engines are on different devices
 					for(size_t j = 0; j < opt.perDevice; j++) {
@@ -149,6 +150,9 @@ namespace emsphinx {
 
 				//@brief : get the number of devices
 				size_t devices() const {return nDev;}
+
+				//@brief : is the cross correlation grid computed in single precision
+				bool mixedPrecision() const {return eng.front()->mixedPrecision();}
 
 			private:
 				void release(const size_t i) {

@@ -25,6 +25,24 @@ CPU threads only do image processing and the forward spherical harmonic transfor
 The GPU results match the CPU results to rounding error (double precision throughout, no fast
 math). `TestGpuXCorr` checks this.
 
+### Fast mode (`--gpu-float`)
+
+`--gpu-float` computes the cross-correlation grid in single precision: the batched GEMMs, the
+inverse 3D FFT and the peak search. Everything that sets the precision of the result stays in
+double precision. That covers the Wigner tables and per-phase tables, which are built in double
+and rounded once, the pattern spectra (computed on the CPU) and the Newton refinement.
+
+The grid is where nearly all the GPU time goes. In single precision it moves half the data and uses
+the faster arithmetic, so expect roughly 2× on an H100 and much more on GPUs with slow double
+precision. Single precision also halves the grid memory, so larger batches fit at high bandwidth.
+
+Accuracy: rounding in a length-N FFT is about √(log₂N)·2⁻²⁴ ≈ 3×10⁻⁷ of the grid's magnitude, even at
+bw 150 (N ≈ 300³). That shifts the interpolated peak by about 10⁻⁴ of a grid cell. This is far below
+pattern noise, and refinement in double precision removes it. Only points whose two best candidates
+score within about 10⁻⁶ of each other can change: these are near-ties between phases or
+pseudo-symmetric variants. The regression suite compares `--gpu-float` with the double precision GPU
+result on every synthetic configuration and on your own scans.
+
 ## Building
 
 Requirements: CMake ≥ 3.18 (≥ 3.24 for `CMAKE_CUDA_ARCHITECTURES=native`), a C++14 compiler, and a
@@ -166,11 +184,13 @@ sbatch hpc/regress.slurm myscan.nml             # the same as a Kamiak camas job
 |---|---|---|
 | `TestGpuMath`, `TestGpuBatch` | GPU math and batching logic, run on the CPU, vs the original code | errors at rounding level |
 | `TestGpuXCorr` (bw 53, 68, 88, 128) | GPU vs CPU correlation and refinement | < 1 % of orientations differ by more than 1e-6 |
+| `TestGpuXCorr ... float` (bw 53, 88, 150) | mixed precision GPU vs CPU correlation and refinement | < 1 % of orientations differ by more than 1e-3 rad (correlation within 1e-4, 1e-5 refined) |
 | synthetic scan, CPU vs truth | indexing of a simulated EDAX scan (`MakeTestScan`, Ni master pattern) vs the orientations it was simulated from | ≥ 95 % within 2° |
 | synthetic scan, GPU vs CPU | `IndexEBSD --gpu` vs `--cpu` output `.ang` | ≥ 99.5 % within 0.01°, quality metric within 1e-3 |
+| synthetic scan, GPU fast mode | `IndexEBSD --gpu --gpu-float` vs `--gpu` | ≥ 99.5 % within 0.1°, quality metric within 1e-3 |
 | noisy synthetic scan | misindexed points without averaging, with NPAR and with NLPAR | NPAR and NLPAR both reduce them, NLPAR at least as much as NPAR |
 | synthetic scan, CPU vs baseline | this build vs another `IndexEBSD` (`--baseline=`) | identical within 0.001° |
-| your scans (`-- a.nml b.nml`) | GPU vs CPU on real data | same as GPU vs CPU above |
+| your scans (`-- a.nml b.nml`) | GPU vs CPU, and `--gpu-float` vs GPU, on real data | same as the synthetic scan checks above |
 
 The synthetic scan is run with normalized and unnormalized correlation, each with and without
 refinement. Your own scans are indexed into a temporary folder, so your files are not touched. Use
@@ -184,7 +204,7 @@ example to compare EMSphInx with OIM's own indexing.
 ## Running
 
 ```
-IndexEBSD [--gpu | --cpu] [--gpus=0,1] [--gpu-batch=N] [--gpu-streams=N] [--threads=N] scan.nml
+IndexEBSD [--gpu | --cpu] [--gpus=0,1] [--gpu-batch=N] [--gpu-streams=N] [--gpu-float] [--threads=N] scan.nml
 ```
 
 * If a GPU is present, the GPU is the default. `--cpu` forces the original code path.
@@ -196,6 +216,9 @@ IndexEBSD [--gpu | --cpu] [--gpus=0,1] [--gpu-batch=N] [--gpu-streams=N] [--thre
   GPU memory, capped at 64. In GPU mode, a namelist `batchsize ≤ 0` means "use the GPU batch size".
 * `--gpu-streams=N` sets the number of independent engines (CUDA stream + workspace) per GPU. The
   default is 2, so one batch's host-side work overlaps another's GPU work.
+* `--gpu-float` is fast mode: the cross-correlation grid is computed in single precision, and
+  refinement stays in double (see above). The job log says which precision was used
+  (`GPU Precision`).
 
 ### Slurm
 

@@ -126,6 +126,18 @@ if(${EMSPHINX_BUILD_HDF5})
 	add_dependencies(TestGpuBatch hdf5)
 endif()
 
+# IndexEBSD on the host emulation of the GPU engine: the GPU indexing path (and, with float FFTW,
+# --gpu-float) end to end without a GPU
+add_executable(IndexEBSDHostGpu ${CMAKE_CURRENT_LIST_DIR}/gpu/host_index_ebsd.cpp)
+target_include_directories(IndexEBSDHostGpu PRIVATE ${CMAKE_CURRENT_LIST_DIR}/gpu)
+target_link_libraries(IndexEBSDHostGpu ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(IndexEBSDHostGpu ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(IndexEBSDHostGpu hdf5)
+endif()
+
 # end to end comparison of the CUDA engine against the CPU correlators (requires a GPU, exits 77 when none is present)
 if(EMSPHINX_BUILD_CUDA)
 	add_executable(TestGpuXCorr ${CMAKE_CURRENT_LIST_DIR}/gpu/xcorr_gpu.cpp)

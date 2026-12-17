@@ -30,7 +30,7 @@ namespace emsphinx {
 		}
 
 		template <typename Real>
-		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int, const Tables<Real>&, const std::vector< PhaseSpec<Real> >&) {unavailable();}
+		std::shared_ptr< DeviceData<Real> > makeDeviceData(const int, const Tables<Real>&, const std::vector< PhaseSpec<Real> >&, const bool) {unavailable();}
 
 		template <typename Real> Engine<Real>::Engine(std::shared_ptr< DeviceData<Real> >, size_t, const size_t) {unavailable();}
 		template <typename Real> Engine<Real>::~Engine() {}
@@ -40,6 +40,7 @@ namespace emsphinx {
 		template <typename Real> size_t Engine<Real>::numPhases() const {return 0;}
 		template <typename Real> int    Engine<Real>::device   () const {return -1;}
 		template <typename Real> size_t Engine<Real>::cubeSize () const {return 0;}
+		template <typename Real> bool   Engine<Real>::mixedPrecision() const {return false;}
 
 		int deviceCount() {return 0;}
 		std::string deviceDescription(const int) {return "CUDA support not compiled";}
@@ -47,8 +48,8 @@ namespace emsphinx {
 
 		template class Engine<float >;
 		template class Engine<double>;
-		template std::shared_ptr< DeviceData<float > > makeDeviceData<float >(const int, const Tables<float >&, const std::vector< PhaseSpec<float > >&);
-		template std::shared_ptr< DeviceData<double> > makeDeviceData<double>(const int, const Tables<double>&, const std::vector< PhaseSpec<double> >&);
+		template std::shared_ptr< DeviceData<float > > makeDeviceData<float >(const int, const Tables<float >&, const std::vector< PhaseSpec<float > >&, const bool);
+		template std::shared_ptr< DeviceData<double> > makeDeviceData<double>(const int, const Tables<double>&, const std::vector< PhaseSpec<double> >&, const bool);
 
 	}//gpu
 

@@ -43,6 +43,10 @@ add_executable(EBSPDims      ${CMAKE_CURRENT_LIST_DIR}/ebsp_dims.cpp     )
 add_executable(mp2sht        ${CMAKE_CURRENT_LIST_DIR}/mp2sht.cpp        )
 add_executable(sht2png       ${CMAKE_CURRENT_LIST_DIR}/sht2png.cpp       )
 add_executable(ShtWisdom     ${CMAKE_CURRENT_LIST_DIR}/sht_wisdom.cpp    )
+add_executable(JpgToUp1      ${CMAKE_CURRENT_LIST_DIR}/jpg_to_up1.cpp    ) # one image per pattern -> .up1 (stb_image, no other dependencies)
+target_include_directories(JpgToUp1 PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../depends)
+find_package(Threads REQUIRED)
+target_link_libraries(JpgToUp1 Threads::Threads)
 
 install(TARGETS IndexEBSD MasterXcorr mp2sht sht2png ShtWisdom COMPONENT clt DESTINATION bin) # command line tools
 
