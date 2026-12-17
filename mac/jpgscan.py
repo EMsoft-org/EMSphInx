@@ -105,19 +105,35 @@ def index_map(folder, cols, rows, xstep=None, ystep=None, hexgrid=False):
 	if not as_index and not xstep:
 		raise RuntimeError("the image names look like positions in microns: the step size is needed (choose the .ang / .osc)")
 	x0, y0 = min(x for x, y in imgs), min(y for x, y in imgs)  # scan origin (usually 0, 0)
-	out = {}
-	for (x, y), f in imgs.items():
-		if as_index:
+	if as_index:
+		out = {}
+		for (x, y), f in imgs.items():
 			i, j = int(x), int(y)
-		else:
-			j = int(round((y - y0) / (ystep or xstep)))
+			if 0 <= i < cols and 0 <= j < rows:
+				out[j * cols + i] = f
+		if not out:
+			raise RuntimeError("none of the image names fit the scan size %d x %d" % (cols, rows))
+		return out, "column / row numbers"
+	ys = ystep or xstep
+	best = None
+	# positions in microns, or in 0.1 / 0.01 / 0.001 micron units (often cut to whole numbers)
+	for unit, label in ((1.0, "microns"), (0.1, "0.1 microns"), (0.01, "0.01 microns"), (0.001, "nanometers")):
+		out, fit = {}, 0
+		for (x, y), f in imgs.items():
+			fj = (y - y0) * unit / ys
+			j = int(round(fj))
 			off = xstep / 2 if hexgrid and j % 2 else 0  # hex: every other row starts half a step in
-			i = int(round((x - x0 - off) / xstep))
-		if 0 <= i < cols and 0 <= j < rows:
-			out[j * cols + i] = f
-	if not out:
+			fi = ((x - x0) * unit - off) / xstep
+			i = int(round(fi))
+			if abs(fi - i) < 0.3 and abs(fj - j) < 0.3:
+				fit += 1
+				if 0 <= i < cols and 0 <= j < rows:
+					out[j * cols + i] = f
+		if best is None or (fit, len(out)) > (best[0], len(best[1])):
+			best = (fit, out, label)
+	if not best[1]:
 		raise RuntimeError("none of the image names fit the scan size %d x %d" % (cols, rows))
-	return out, ("column / row numbers" if as_index else "positions in microns")
+	return best[1], "positions in " + best[2]
 
 
 def pack(folder, imap, dest, log=None):
