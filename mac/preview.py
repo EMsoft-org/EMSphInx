@@ -447,29 +447,46 @@ def pattern_preview(pat_path, x, y, scan_w, scan_h, opts):
 	w, h, off, bpp, count = info
 	if not scan_w:
 		scan_w, scan_h = count, 1
-	if not (0 <= x < scan_w and 0 <= y < scan_h) or y * scan_w + x >= count:
-		raise RuntimeError("point (%d, %d) is outside the pattern file" % (x, y))
+	with open(pat_path, "rb") as f:
+		return _preview(lambda idx: read_pattern(f, info, idx) if idx < count else None, w, h, x, y, scan_w, scan_h, opts)
+
+
+def pattern_preview_images(folder, imap, w, h, x, y, scan_w, scan_h, opts):
+	"""Same as pattern_preview for a folder of images; imap: {scan index: file name}."""
+	import jpgscan
+
+	def load(idx):
+		if idx not in imap:
+			return None
+		px, size = jpgscan.load_gray(os.path.join(folder, imap[idx]))
+		return px if size == (w, h) else None
+	return _preview(load, w, h, x, y, scan_w, scan_h, opts)
+
+
+def _preview(read, w, h, x, y, scan_w, scan_h, opts):
+	"""read(scan index) -> pattern pixels, or None where there is no pattern."""
+	if not (0 <= x < scan_w and 0 <= y < scan_h) or read(y * scan_w + x) is None:
+		raise RuntimeError("no pattern at point (%d, %d)" % (x, y))
 	k = max(1, int(math.ceil(max(w, h) / float(PREVIEW_PX))))
 	bw, bh = w // k, h // k
-	with open(pat_path, "rb") as f:
-		def load(i, j):
-			idx = j * scan_w + i
-			if idx >= count:
-				idx = y * scan_w + x
-			return bin_pattern(read_pattern(f, info, idx), w, h, k)
-		raw = load(x, y)
-		mode = opts.get("average", "none")
-		note = []
-		if mode in ("npar", "nlpar"):
-			r = max(1, int(opts.get("avg_radius") or 1))
-			avg, wt = average(load, x, y, scan_w, scan_h, mode, r, float(opts.get("nlpar_lambda") or 0.7))
-			note.append("%s %dx%d, neighbor weight %.1f of %d" % (mode.upper(), 2 * r + 1, 2 * r + 1, wt, (2 * r + 1) ** 2))
-		else:
-			avg = raw
+	center = y * scan_w + x
+
+	def load(i, j):
+		p = read(j * scan_w + i)
+		return bin_pattern(p if p is not None else read(center), w, h, k)
+	raw = load(x, y)
+	mode = opts.get("average", "none")
+	note = []
+	if mode in ("npar", "nlpar"):
+		r = max(1, int(opts.get("avg_radius") or 1))
+		avg, wt = average(load, x, y, scan_w, scan_h, mode, r, float(opts.get("nlpar_lambda") or 0.7))
+		note.append("%s %dx%d, neighbor weight %.1f of %d" % (mode.upper(), 2 * r + 1, 2 * r + 1, wt, (2 * r + 1) ** 2))
+	else:
+		avg = raw
 	cm = int(opts.get("circmask", -1))
 	circ_r = None if cm < 0 else (min(bw, bh) // 2 if cm == 0 else max(1, cm // k))
 	out = process(avg, bw, bh, circ_r, bool(opts.get("gausbckg")), int(opts.get("nregions") or 0))
 	if k > 1:
 		note.append("shown binned %dx%d (%d x %d px)" % (k, k, bw, bh))
 	return {"raw": png_gray(bw, bh, raw), "processed": png_gray(bw, bh, out), "width": bw, "height": bh,
-			"index": y * scan_w + x, "note": ", ".join(note)}
+			"index": center, "note": ", ".join(note)}

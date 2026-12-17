@@ -38,6 +38,7 @@ WINDOWS = sys.platform == "win32"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import preview  # noqa: E402  (local previews: IPF map and processed patterns)
+import jpgscan  # noqa: E402  (scans stored as one image per pattern)
 
 if WINDOWS:
 	# started with pythonw.exe there is no console: keep every ssh / scp call from flashing a console window
@@ -152,6 +153,8 @@ def read_ang_header(path):
 
 def read_pattern_header(path):
 	"""Pattern size / count from an EDAX .up1/.up2 file (other formats: size unknown here)."""
+	if os.path.isdir(path):
+		return jpgscan.folder_info(path)
 	ext = os.path.splitext(path)[1].lower()
 	info = {"format": ext[1:]}
 	size = os.path.getsize(path)
@@ -619,7 +622,7 @@ def nml_bool(v):
 
 def build_namelist(p, rdir, idir=None):
 	"""Namelist text for a job (every line starts with exactly one space, as IndexEBSD requires)."""
-	pat = remote_name(p["patfile"])
+	pat = p.get("patfile_remote") or remote_name(p["patfile"])
 	ent = []
 	add = lambda k, v: ent.append(" %-11s = %s" % (k, v))
 	add("ipath", nml_str((idir or rdir) + "/"))  # uploaded patterns (scratch)
@@ -1045,7 +1048,13 @@ def scan_file(path):
 
 
 def find_scan_file(pat):
-	"""The .ang (or else .osc) next to a pattern file: same name, or the folder's only one."""
+	"""The .ang (or else .osc) next to a pattern file (or image folder): same name, or the folder's only one."""
+	if os.path.isdir(pat):
+		pat = pat.rstrip("/\\")
+		for ext in (".ang", ".osc"):
+			if os.path.isfile(pat + ext):
+				return pat + ext
+		pat += ".folder"  # so splitext below keeps the whole folder name
 	d = os.path.dirname(pat)
 	for ext in (".ang", ".osc"):
 		guess = os.path.splitext(pat)[0] + ext
@@ -1061,8 +1070,14 @@ def act_inspect(p):
 	out = {}
 	pat = os.path.expanduser(p.get("patfile", "").strip())
 	ang = os.path.expanduser(p.get("angfile", "").strip())
+	if not pat and ang:  # images in a folder named like the scan file
+		folder = os.path.splitext(ang)[0]
+		if jpgscan.is_image_folder(folder):
+			pat = out["patfile"] = folder
 	if pat:
-		if not os.path.isfile(pat):
+		if os.path.isdir(pat) and not jpgscan.is_image_folder(pat):
+			raise RuntimeError("no pattern images named <scan>_x#y#.jpg in " + pat)
+		if not os.path.exists(pat):
 			raise RuntimeError("pattern file not found: " + pat)
 		out["pattern"] = read_pattern_header(pat)
 		if not ang:
@@ -1086,7 +1101,8 @@ def act_listscans(p):
 	d = os.path.expanduser(p.get("dir", "").strip())
 	if not os.path.isdir(d):
 		raise RuntimeError("folder not found: " + d)
-	return {"paths": sorted(os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(PATTERN_EXTS))}
+	return {"paths": sorted(os.path.join(d, f) for f in os.listdir(d)
+							if f.lower().endswith(PATTERN_EXTS) or jpgscan.is_image_folder(os.path.join(d, f)))}
 
 
 def act_ipfmap(p):
@@ -1103,9 +1119,15 @@ def act_ipfmap(p):
 
 def act_pattern(p):
 	pat = os.path.expanduser(p.get("patfile", "").strip())
+	cols, rows = int(p.get("cols") or 0), int(p.get("rows") or 0)
+	if os.path.isdir(pat):
+		if not cols or not rows:
+			raise RuntimeError("enter the scan size (or choose the .ang / .osc) to see a pattern")
+		info = jpgscan.folder_info(pat)
+		imap = jpgscan.index_map(pat, cols, rows, p.get("xstep"), p.get("ystep"), bool(p.get("hexgrid")))[0]
+		return preview.pattern_preview_images(pat, imap, info["width"], info["height"], int(p.get("x", 0)), int(p.get("y", 0)), cols, rows, p)
 	if not os.path.isfile(pat):
 		raise RuntimeError("choose the pattern file to see a pattern")
-	cols, rows = int(p.get("cols") or 0), int(p.get("rows") or 0)
 	return preview.pattern_preview(pat, int(p.get("x", 0)), int(p.get("y", 0)), cols, rows, p)
 
 
@@ -1228,6 +1250,69 @@ def previous_scratch():
 	return load_json("scratch.json", {}).get(target(), {}).get("previous", [])
 
 
+def upload_images(p, folder, imap, naming, count, up1_size, idir, rdir, log):
+	"""Get an image folder's patterns to the cluster as <name>.up1 (made there in the indexing job).
+
+	The images go up as one .tar in scan order. The job runs a small script before IndexEBSD that unpacks
+	it into the .up1 with JpgToUp1 (on the GPU node's CPUs) and then deletes the .tar.
+	Returns the program the job script should run (that script, or IndexEBSD when the .up1 is there already)."""
+	name = p["name"]
+	exe = abs_remote(CONFIG["build"]) + "/IndexEBSD"
+	conv = abs_remote(CONFIG["build"]) + "/JpgToUp1"
+	up1 = idir + "/" + name + ".up1"
+	tar_remote = name + "_images.tar"
+	log("%s: %d images (%s in the names) for %d scan points" % (os.path.basename(folder), len(imap), naming, count))
+	if len(imap) < count:
+		log("%d scan points have no image: they are indexed as blank patterns" % (count - len(imap)))
+	if run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(up1)).strip() == str(up1_size):
+		log(name + ".up1: already made on the cluster")
+		return exe
+	if run_remote("test -x %s && echo ok || echo no" % rpath(conv)).strip() != "ok":
+		raise RemoteError("EMSphInx on the cluster can't read image folders yet. Open Install & update, click "
+						  "Update & build, wait for the build job, then submit again; nothing was uploaded.")
+	st = os.stat(folder)
+	key = "%s|%d|%d|%d" % (folder, len(imap), count, int(st.st_mtime))
+	packed = load_json("packed.json", {})
+	size = packed.get(key)
+	have = run_remote("stat -c %%s %s 2>/dev/null || echo -1" % rpath(idir + "/" + tar_remote)).strip()
+	local = os.path.join(config_dir(), "packed", tar_remote)
+	if not (size and have == str(size)):  # not on the cluster complete yet: pack (or reuse the packed file)
+		if not (size and os.path.isfile(local) and os.path.getsize(local) == size):
+			os.makedirs(os.path.dirname(local), exist_ok=True)
+			free = shutil.disk_usage(os.path.dirname(local)).free
+			need = sum(os.path.getsize(os.path.join(folder, f)) for f in list(imap.values())[:200]) / min(200, len(imap)) * len(imap) * 1.05
+			if free < need:
+				raise RuntimeError("not enough free disk space to pack the images (%s needed, %s free on %s)" % (
+					fmt_bytes(need), fmt_bytes(free), os.path.dirname(local)))
+			size = jpgscan.pack(folder, imap, local, log)
+			packed = load_json("packed.json", {})
+			packed[key] = size
+			save_json("packed.json", packed)
+		log("uploading the images as %s (%s)" % (tar_remote, fmt_bytes(size)))
+		log(tar_remote + ": " + upload(local, idir, log))
+	try:
+		os.remove(local)  # on the cluster now
+	except OSError:
+		pass
+	# small script the job runs in place of IndexEBSD: make the .up1 first, then index
+	script = rdir + "/" + name + "_unpack.sh"
+	write_remote_file(script, "\n".join([
+		"#!/bin/bash",
+		"# made by EMSphInx Remote: unpack the uploaded images into a .up1, then run IndexEBSD",
+		"set -e",
+		"UP1=%s" % shlex.quote(up1),
+		"TAR=%s" % shlex.quote(idir + "/" + tar_remote),
+		"if [ ! -s \"$UP1\" ]; then",
+		"\techo \"unpacking $(basename \"$TAR\") into $(basename \"$UP1\")\"",
+		"\t%s \"$TAR\" \"$UP1\" %d \"${SLURM_CPUS_PER_TASK:-4}\"" % (shlex.quote(conv), count),
+		"\trm -f \"$TAR\"",
+		"fi",
+		"exec %s \"$@\"" % shlex.quote(exe), ""]))
+	run_remote("chmod +x %s" % rpath(script))
+	log("the job unpacks the images into %s.up1 before indexing" % name)
+	return script
+
+
 def act_submit(p):
 	name, work = prepare_submit(p)
 	return {"task": start_task("Submit " + name, work)}
@@ -1238,7 +1323,8 @@ def prepare_submit(p):
 	name = re.sub(r"[^A-Za-z0-9_.-]+", "_", p.get("name", "").strip()) or "scan"
 	pat = os.path.expanduser(p["patfile"].strip())
 	ang = os.path.expanduser((p.get("angfile") or "").strip())
-	if not os.path.isfile(pat):
+	images = os.path.isdir(pat)
+	if not images and not os.path.isfile(pat):
 		raise RuntimeError("pattern file not found: " + pat)
 	if ang:
 		ang = scan_file(ang)[0]  # an .osc: its .ang
@@ -1247,6 +1333,16 @@ def prepare_submit(p):
 	if not p.get("masterfiles"):
 		raise RuntimeError("choose at least one material (master pattern)")
 	p = dict(p, name=name, patfile=pat, angfile=ang)
+	if images:  # one image per pattern: packed into a .tar here, turned into a .up1 on the cluster
+		cols, rows = int(p.get("cols") or 0), int(p.get("rows") or 0)
+		if not cols or not rows:
+			raise RuntimeError("the scan size is needed for an image folder: choose the .ang / .osc or enter it")
+		finfo = jpgscan.folder_info(pat)
+		imap, naming = jpgscan.index_map(pat, cols, rows, p.get("xstep"), p.get("ystep"), bool(p.get("hexgrid")))
+		count = cols * rows
+		p["patfile_remote"] = name + ".up1"
+		p["patw"], p["path"] = finfo["width"], finfo["height"]
+		up1_size = 16 + finfo["width"] * finfo["height"] * count
 	stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 	rdir_rel = CONFIG["workdir"].rstrip("/") + "/" + name
 	gpus = max(1, int(p.get("gpus", 1)))
@@ -1256,7 +1352,7 @@ def prepare_submit(p):
 	mem_note = ""
 	if p.get("average") in ("npar", "nlpar"):
 		# averaging holds the patterns plus their 16 bit average in memory (about 3x an 8 bit file)
-		need = int(math.ceil(3.2 * os.path.getsize(pat) / 1e9 + 10))
+		need = int(math.ceil(3.2 * (up1_size if images else os.path.getsize(pat)) / 1e9 + 10))
 		if need > mem:
 			mem_note = "memory request raised from %d to %d GB: %s holds all patterns in memory" % (mem, need, p["average"].upper())
 			mem = need
@@ -1278,7 +1374,10 @@ def prepare_submit(p):
 			log("uploads go to " + idir)
 		# move files uploaded to the results folder before (frees the home quota), copy from old workspaces
 		elsewhere = [(rdir, "mv")] + [(d.rstrip("/") + "/" + name, "cp") for d in previous_scratch()]
-		for f in [pat] + ([ang] if ang else []):
+		exe_env = abs_remote(CONFIG["build"]) + "/IndexEBSD"
+		if images:
+			exe_env = upload_images(p, pat, imap, naming, count, up1_size, idir, rdir, log)
+		for f in ([] if images else [pat]) + ([ang] if ang else []):
 			log("uploading %s (%.1f MB)" % (os.path.basename(f), os.path.getsize(f) / 1e6))
 			log(remote_name(f) + ": " + upload(f, idir, log, move_from=elsewhere))
 		nml = build_namelist(p, rdir, idir)
@@ -1288,7 +1387,7 @@ def prepare_submit(p):
 		args = "%s --gres=gpu:%d --cpus-per-task=%d --mem=%dG --time=%s --job-name=%s --chdir=%s --output=%s %s %s" % (
 			slurm_common(CONFIG["gpu_partition"]), gpus, cpus, mem, slurm_time(hours), shlex.quote("emsphinx-" + name),
 			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
-		jid = sbatch(args, {"EMSPHINX_EXE": abs_remote(CONFIG["build"]) + "/IndexEBSD", "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
+		jid = sbatch(args, {"EMSPHINX_EXE": exe_env, "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
 		log("submitted job " + jid)
 		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "inputs": idir, "log": rdir + "/" + name + "-" + jid + ".log",
 			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],

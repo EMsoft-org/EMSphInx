@@ -96,8 +96,8 @@
 	<section class="card">
 		<h3>1. Scan files</h3>
 		<div class="grid wide">
-			<label class="f">Patterns (.up1, .up2, .ebsp, .h5)
-				<div class="row"><input type="text" id="patfile" placeholder="/Users/you/data/scan.up1"><button class="b" data-choose="patfile">Choose…</button></div>
+			<label class="f">Patterns (.up1, .up2, .ebsp, .h5, or a folder of <i>scan</i>_x#y#.jpg images) <span class="hint">an image folder named like the scan file is found automatically</span>
+				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1 or C:\data\scan"><button class="b" data-choose="patfile">File…</button><button class="b" data-choose="patfile" data-kind="folder" title="A folder with one image per pattern">Folder…</button></div>
 			</label>
 			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
 				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
@@ -426,7 +426,7 @@ $("savecfg").onclick = () => guard($("savecfg"), async () => {
 
 /* ---------- files ---------- */
 document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
-	const r = await api("choose", {kind: "file", prompt: b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
+	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.kind === "folder" ? "Choose the folder with the pattern images" : b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
 	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
 }));
 ["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
@@ -440,13 +440,15 @@ async function inspect() {
 		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
 		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
 		if (r.angfile) $("angfile").value = r.angfile;
+		if (r.patfile) $("patfile").value = r.patfile;
 		if (r.converted) info.push(`Scan file: ${esc(r.converted)}`);
 		if (r.pattern) {
 			const p = r.pattern;
 			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
-			info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
+			if (p.images) info.push(`Pattern images: <b>${p.count.toLocaleString()}</b> files named x ${p.xrange[0]}–${p.xrange[1]}, y ${p.yrange[0]}–${p.yrange[1]}. They are packed into one file for the upload and turned into a .up1 on the cluster.`);
+			else info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
 			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
-			if (!$("name").value) $("name").value = patfile.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = p.images ? base : base.replace(/\.[^.]+$/, ""); }
 		}
 		if (r.ang) {
 			const a = r.ang;
@@ -602,7 +604,7 @@ async function runPreview() {
 	placeMark();
 	$("pvinfo").textContent = "updating…";
 	try {
-		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, x: num("pvx") || 0, y: num("pvy") || 0,
+		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, xstep: f.xstep, ystep: f.ystep, hexgrid: f.hexgrid, x: num("pvx") || 0, y: num("pvy") || 0,
 			circmask: f.circmask, gausbckg: f.gausbckg, nregions: f.nregions, average: f.average, avg_radius: f.avg_radius, nlpar_lambda: f.nlpar_lambda});
 		if (seq !== pvSeq) return;  // a newer request is on its way
 		$("rawimg").src = r.raw; $("procimg").src = r.processed;

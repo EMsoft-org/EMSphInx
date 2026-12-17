@@ -17,7 +17,7 @@ mkdir -p "$DEST"
 pkill -f "EMSphInx Remote.app/Contents/Resources/emsphinx_remote.py" 2>/dev/null && sleep 1 || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$HERE/emsphinx_remote.py" "$HERE/preview.py" "$HERE/ui.html" "$HERE/osc2ang.py" "$APP/Contents/Resources/"
+cp "$HERE/emsphinx_remote.py" "$HERE/preview.py" "$HERE/jpgscan.py" "$HERE/ui.html" "$HERE/osc2ang.py" "$APP/Contents/Resources/"
 [[ -f "$HERE/../icons/sphinx.icns" ]] && cp "$HERE/../icons/sphinx.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'

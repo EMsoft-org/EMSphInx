@@ -50,3 +50,18 @@ Usage is the same as on the Mac (see the Mac README's *First run*).
   computer, binned to at most 160 px for speed.
 - **OIM .osc files:** if a scan has an `.osc` instead of an `.ang`, the app converts it to an `.ang` next to it (or choose the `.osc` as the scan file).
 - **Dual phase (e.g. FCC + HCP):** select one master pattern per phase, all with the same kV and tilt.
+
+## Patterns as image files
+
+A scan can also come as a folder of images, one per pattern, named `<scan>_x#y#.jpg` (x, y: column and
+row, or the position in microns). Put the folder next to the scan file with the same name
+(`scan.osc` / `scan.ang` and `scan\`) and choose the scan file, or pick the folder with **Folder…**.
+
+- For the upload the app packs the images, in scan order, into one `.tar` (in `%APPDATA%\EMSphInx Remote\packed`,
+  deleted once uploaded): one large file uploads over the parallel connections and resumes, where 100 000 small
+  files would crawl. JPGs are also much smaller than the `.up1`.
+- The indexing job turns the `.tar` into `<scan>.up1` (`JpgToUp1`, a few seconds to a minute on the GPU node's
+  cores) before indexing, then deletes the `.tar`. Resubmitting reuses the `.up1`.
+- Scan points without an image are indexed as blank patterns.
+- The cluster needs `JpgToUp1`: run **Install & update → Update & build** once.
+- The pattern preview of an image folder needs Pillow on this computer: `py -m pip install pillow`.
