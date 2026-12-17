@@ -236,6 +236,12 @@ def connection_lost(rc, msg):
 	return not any(k in msg for k in ("Permission denied", "Host key verification", "Could not resolve"))
 
 
+def refused(code, err):
+	"""ssh failed while setting up the connection (sshd throttling bursts of new connections)."""
+	return code == 255 and ("kex_exchange_identification" in err or "Connection reset by" in err
+							 or ("Connection closed by" in err and "port" in err and "Permission denied" not in err))
+
+
 def run_remote(cmd, timeout=120, check=True, retry=True):
 	"""Run a bash command on the cluster (login shell, so modules / Slurm are on the PATH).
 
@@ -245,10 +251,16 @@ def run_remote(cmd, timeout=120, check=True, retry=True):
 		args = ["bash", "-lc", cmd]
 	else:
 		args = ["ssh"] + ssh_base() + [target(), "bash -lc " + shlex.quote(cmd)]
-	try:
-		p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-	except subprocess.TimeoutExpired:
-		raise RemoteError("timed out after %d s: %s" % (timeout, cmd[:80]))
+	for wait in (5, 15, 30, 60, 0):
+		try:
+			p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+		except subprocess.TimeoutExpired:
+			raise RemoteError("timed out after %d s: %s" % (timeout, cmd[:80]))
+		# the login node refused the connection before logging in (too many new connections in a short
+		# time): nothing ran, so wait and connect again; safe for every command, sbatch too
+		if not wait or is_local() or not refused(p.returncode, p.stderr):
+			break
+		time.sleep(wait)
 	if retry and not is_local() and connection_lost(p.returncode, p.stderr):
 		drop_connection()
 		return run_remote(cmd, timeout, check, retry=False)
@@ -1201,11 +1213,21 @@ def act_submit_batch(p):
 		done, failed = [], []
 		for i, (name, w) in enumerate(works):
 			log("=== scan %d of %d: %s ===" % (i + 1, len(works), name))
-			try:
-				done.append(w(log)["job"])
-			except Exception as e:
-				failed.append(name)
-				log("FAILED %s: %s" % (name, e))
+			for attempt in range(4):
+				try:
+					done.append(w(log)["job"])
+					break
+				except Exception as e:
+					# the cluster refused new connections for a while (often right after a big upload): wait, then
+					# try this scan again; uploads resume where they stopped
+					if attempt < 3 and "not connected to" in str(e) and ("Connection reset" in str(e) or "Connection closed" in str(e)
+																	   or "kex_exchange" in str(e)):
+						log("%s: the cluster refused the connection; trying again in %d s" % (name, 60 * (attempt + 1)))
+						time.sleep(60 * (attempt + 1))
+						continue
+					failed.append(name)
+					log("FAILED %s: %s" % (name, e))
+					break
 		log("batch done: %d submitted%s" % (len(done), (", failed: " + ", ".join(failed)) if failed else ""))
 		if not done:
 			raise RuntimeError("no scan of the batch was submitted")
