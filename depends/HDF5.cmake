@@ -43,7 +43,7 @@ set(HDF5_LIBRARIES "") # store all hdf5 libraries to link against here
 if(EMSPHINX_BUILD_HDF5)
 	set(HDF5_VERS "hdf5-1_8_20") # version of hdf5 to build, 1_10_x requires cmake 3.10 or newer
 	set(HDF5_URL "https://github.com/HDFGroup/hdf5.git") # git repo to fetch hdf5 source from
-	set(HDF5_OPTIONS -DBUILD_TESTING=OFF -DHDF5_BUILD_EXAMPLES=OFF -DHDF5_BUILD_TOOLS=OFF -DHDF5_DISABLE_COMPILER_WARNINGS=ON -DHDF5_BUILD_HL_LIB=OFF) # build options (arguments for ccmake)
+	set(HDF5_OPTIONS -DBUILD_TESTING=OFF -DHDF5_BUILD_EXAMPLES=OFF -DHDF5_BUILD_TOOLS=OFF -DHDF5_DISABLE_COMPILER_WARNINGS=ON -DHDF5_BUILD_HL_LIB=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}) # build options (arguments for ccmake)
 	set(HDF5_BUILD_DIR ${CMAKE_CURRENT_BINARY_DIR}/hdf5) # location to build
 
 	if(EMSPHINX_BUILD_SHARED)
@@ -99,7 +99,18 @@ if(EMSPHINX_BUILD_HDF5)
 	endif()
 
 else(EMSPHINX_BUILD_HDF5)
-	find_package(HDF5 REQUIRED COMPONENTS CXX PATHS "${HDF5_ROOT}") # search for HDF5
+	find_package(HDF5 QUIET COMPONENTS CXX PATHS "${HDF5_ROOT}") # search for HDF5 built with CMake (config mode)
+	if(NOT HDF5_FOUND)
+		# fall back to cmake's FindHDF5 module (works with autotools builds / HPC modules via h5c++ or HDF5_ROOT)
+		find_package(HDF5 MODULE COMPONENTS C CXX)
+		if(HDF5_FOUND)
+			include_directories(${HDF5_INCLUDE_DIRS})
+			add_definitions(${HDF5_DEFINITIONS})
+			set(HDF5_INCLUDE_DIR ${HDF5_INCLUDE_DIRS})
+			set(HDF5_LIBRARIES ${HDF5_CXX_LIBRARIES} ${HDF5_LIBRARIES})
+			list(REMOVE_DUPLICATES HDF5_LIBRARIES)
+		endif()
+	endif()
 	if(HDF5_FOUND) # hdf5 was found automatically
 		include_directories(${HDF5_INCLUDE_DIR}) # include hdf5 headers
 

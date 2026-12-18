@@ -73,7 +73,7 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 	set(FFTW_SAVE "fftw-${FFTW_VER}.tar.gz")
 	
 	# common ccmake args for fftw versions
-	set(FFTW_OPTIONS -DBUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib) # force install to /lib/ (fftw defaults to /lib64/ on some systems)
+	set(FFTW_OPTIONS -DBUILD_TESTS=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_BUILD_TYPE=Release) # force install to /lib/ (fftw defaults to /lib64/ on some systems)
 	if(EMSPHINX_BUILD_SHARED)
 		set(FFTW_OPTIONS ${FFTW_OPTIONS} -DBUILD_SHARED_LIBS=ON ) # build options (arguments for ccmake)
 	else()
@@ -167,26 +167,31 @@ if(EMSPHINX_BUILD_FFTW) # download + build fftw
 		list(APPEND FFTW_DEPENDS fftwl) # accumulate dependencies
 	endif()
 else(EMSPHINX_BUILD_FFTW) # use existing fftw builds
+	# search hints for HPC module systems (most fftw modules export one of these)
+	set(FFTW_HINTS ${FFTW_ROOT} $ENV{FFTW_ROOT} $ENV{FFTW_DIR} $ENV{FFTW_HOME} $ENV{FFTW3_ROOT} $ENV{FFTW3_DIR} $ENV{FFTW_PREFIX} $ENV{EBROOTFFTW} $ENV{OLCF_FFTW_ROOT})
+
 	# find float libraries if needed
 	if(${EMSPHINX_FFTW_F})
-		find_library(FFTW_LIBRARY_F fftw3f "fftwfloat library")
+		find_library(FFTW_LIBRARY_F fftw3f HINTS ${FFTW_HINTS} PATH_SUFFIXES lib lib64 DOC "fftw float library")
 		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_F})
 	endif()
 
 	# find double libraries if needed
 	if(${EMSPHINX_FFTW_D})
-		find_library(FFTW_LIBRARY_D fftw3 "fftw double library")
+		find_library(FFTW_LIBRARY_D fftw3 HINTS ${FFTW_HINTS} PATH_SUFFIXES lib lib64 DOC "fftw double library")
 		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_D})
 	endif()
 
 	# find long double libraries if needed
 	if(${EMSPHINX_FFTW_L})
-		find_library(FFTW_LIBRARY_L fftw3l "fftw long double library")
+		find_library(FFTW_LIBRARY_L fftw3l HINTS ${FFTW_HINTS} PATH_SUFFIXES lib lib64 DOC "fftw long double library")
 		list(APPEND FFTW_LIBRARIES ${FFTW_LIBRARY_L})
 	endif()
 
 	# find the header
-	find_file(FFTW_HEADER fftw.h "fftw header")
-	get_filename_component(FFTW_INCLUDE ${FFTW_HEADER} DIRECTORY)
+	find_path(FFTW_INCLUDE fftw3.h HINTS ${FFTW_HINTS} PATH_SUFFIXES include DOC "fftw3 header directory")
+	if(NOT FFTW_INCLUDE)
+		message(FATAL_ERROR "couldn't find fftw3.h, set FFTW_ROOT to your FFTW installation (or use -DEMSPHINX_BUILD_FFTW=ON)")
+	endif()
 	include_directories(${FFTW_INCLUDE})
 endif(EMSPHINX_BUILD_FFTW)

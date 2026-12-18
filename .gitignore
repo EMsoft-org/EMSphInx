@@ -1,2 +1,5 @@
 wiki/
 EMSphinxBuild/
+# Python caches
+__pycache__/
+*.pyc

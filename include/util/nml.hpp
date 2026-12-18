@@ -219,6 +219,7 @@ namespace nml {
 #include <fstream>
 #include <sstream>
 #include <algorithm>
+#include <memory>
 #include <cctype>
 
 namespace nml {
@@ -367,6 +368,7 @@ namespace nml {
 							if('\'' != delim) throw std::runtime_error("unexpected delimiter string opening in line " + std::to_string(lineNum) + " \"" + line + "\"");
 						}
 					}
+					iss >> std::noskipws;//keep the spaces inside the next string (e.g. 'Co (alpha-cobalt) [A3] {20kV}.sht')
 				}
 			} else {//we have string representations of booleans, integers, or floating point numbers to extract
 				while(std::getline(iss, tok, ',')) {//tokenize
@@ -531,9 +533,10 @@ namespace nml {
 					
 					case Type::Bool  : {
 						std::vector<bool       > vBool = getBools  (iter->first);
-						std::vector<hbool_t    > vals(vBool.begin(), vBool.end());
-						hsize_t dims[1] = {vals.size()};
-						grp.createDataSet(iter->first, H5::PredType::NATIVE_HBOOL   , H5::DataSpace(1, dims)).write(vals.data(), H5::PredType::NATIVE_HBOOL  );
+						std::unique_ptr<hbool_t[]> vals(new hbool_t[std::max<size_t>(vBool.size(), 1)]);//hbool_t is bool for HDF5 >= 1.10 (and std::vector<bool> has no data())
+						std::copy(vBool.begin(), vBool.end(), vals.get());
+						hsize_t dims[1] = {vBool.size()};
+						grp.createDataSet(iter->first, H5::PredType::NATIVE_HBOOL   , H5::DataSpace(1, dims)).write(vals.get(), H5::PredType::NATIVE_HBOOL  );
 					} break;
 
 					case Type::Int   : {

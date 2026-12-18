@@ -35,6 +35,7 @@
 #ifndef _emgen_h_
 #define _emgen_h_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 

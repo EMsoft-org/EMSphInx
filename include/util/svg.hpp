@@ -35,6 +35,7 @@
 #ifndef _SVG_HPP_
 #define _SVG_HPP_
 
+#include <cstdint>
 #include <vector>
 #include <sstream>
 

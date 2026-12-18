@@ -38,6 +38,12 @@ cmake_minimum_required(VERSION 3.14) # for FetchContent_MakeAvailable (could fal
 
 set(CMAKE_CXX_STANDARD 11) # apparently you still need to explicitly request 2011 conformance in 2019...
 
+# bundled SHT master pattern database: master files named in a namelist are also searched for here
+# (in addition to the EMSPHINX_SHT_DB environment variable)
+if(EXISTS "${CMAKE_SOURCE_DIR}/SHTdatabase-master")
+	add_definitions(-DEMSPHINX_SHT_DB_DEFAULT="${CMAKE_SOURCE_DIR}/SHTdatabase-master")
+endif()
+
 ################################
 #       package options        #
 ################################
@@ -52,6 +58,7 @@ option(EMSPHINX_FFTW_AVX2    "should AVX2 instructions be enabled for fftw build
 option(EMSPHINX_BUILD_HDF5   "fetch and build HDF5 instead of using an existing system installation"               ON )
 option(EMSPHINX_BUILD_TESTS  "should test programs (/test/*) be built"                                             ON )
 option(EMSPHINX_BUILD_GUIS   "should the GUI programs be built (experimental)"                                     OFF)
+option(EMSPHINX_BUILD_CUDA   "build the CUDA (GPU) indexing backend (requires the CUDA toolkit, cuFFT, and cuBLAS)" OFF)
 if(EMSPHINX_BUILD_GUIS)
 	option(EMSPHINX_BUILD_wxWidgets "should wxWidgets be built from source" ON)
 endif()
@@ -181,6 +188,35 @@ if(BuildMiniZ)
 		BUILD_COMMAND "" INSTALL_COMMAND ""
 	)
 endif(BuildMiniZ)
+
+################################
+#        GPU (CUDA) backend    #
+################################
+
+# the GPU backend is a small static library; without CUDA a stub is compiled so that
+# all programs build unchanged and report that GPU indexing is unavailable at runtime
+if(EMSPHINX_BUILD_CUDA)
+	if(CMAKE_VERSION VERSION_LESS 3.18)
+		message(FATAL_ERROR "EMSPHINX_BUILD_CUDA requires CMake 3.18 or newer")
+	endif()
+	if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+		# V100 (70), A100 (80), H100 (90) + PTX for newer GPUs, override with -DCMAKE_CUDA_ARCHITECTURES=...
+		set(CMAKE_CUDA_ARCHITECTURES "70-real;80-real;90")
+	endif()
+	enable_language(CUDA)
+	find_package(CUDAToolkit REQUIRED)
+	add_library(emsphinx_gpu STATIC ${CMAKE_CURRENT_LIST_DIR}/src/gpu/xcorr_gpu.cu)
+	set_target_properties(emsphinx_gpu PROPERTIES CUDA_STANDARD 14 CUDA_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+	target_include_directories(emsphinx_gpu PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+	# don't use fast math: the refinement relies on IEEE NaN / signbit semantics to match the CPU implementation
+	target_compile_options(emsphinx_gpu PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --expt-relaxed-constexpr>)
+	target_link_libraries(emsphinx_gpu PUBLIC CUDA::cudart CUDA::cufft CUDA::cublas)
+	target_compile_definitions(emsphinx_gpu PUBLIC EMSPHINX_USE_CUDA)
+	message(STATUS "EMSphInx: building CUDA backend for architectures ${CMAKE_CUDA_ARCHITECTURES}")
+else()
+	add_library(emsphinx_gpu STATIC ${CMAKE_CURRENT_LIST_DIR}/src/gpu/xcorr_stub.cpp)
+	target_include_directories(emsphinx_gpu PRIVATE ${CMAKE_CURRENT_LIST_DIR}/include)
+endif()
 
 ################################
 #     add actual components    #

@@ -39,11 +39,129 @@
 #include <string>
 
 #include "idx/roi.h"
+#include <algorithm>
+#include <stdexcept>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#if !defined(_WIN32)
+	#include <dirent.h>
+	#include <sys/stat.h>
+#endif
 #include "util/nml.hpp"
 
 namespace emsphinx {
 
 	namespace ebsd {
+		namespace detail {
+			//@brief      : read the grid of a TSL .ang header
+			//@param name : .ang file name
+			//@param hex  : location to write NCOLS_ODD, NCOLS_EVEN, NROWS
+			//@param steps: location to write XSTEP, YSTEP
+			//@return     : true for a hexagonal grid .ang (hex/steps written), false otherwise
+			inline bool readAngHexGrid(const std::string& name, int hex[3], double steps[2]) {
+				if(name.size() < 4 || (0 != name.compare(name.size() - 4, 4, ".ang") && 0 != name.compare(name.size() - 4, 4, ".ANG"))) return false;
+				std::ifstream is(name.c_str());
+				std::string line, key, val;
+				bool isHex = false;
+				int h[3] = {0, 0, 0};
+				double st[2] = {0, 0};
+				while(std::getline(is, line) && !line.empty() && '#' == line[0]) {
+					std::istringstream iss(line.substr(1));
+					if(!(iss >> key)) continue;
+					if     ("GRID:"       == key) {iss >> val; isHex = "HexGrid" == val;}
+					else if("NCOLS_ODD:"  == key) iss >> h[0];
+					else if("NCOLS_EVEN:" == key) iss >> h[1];
+					else if("NROWS:"      == key) iss >> h[2];
+					else if("XSTEP:"      == key) iss >> st[0];
+					else if("YSTEP:"      == key) iss >> st[1];
+				}
+				if(!isHex) return false;
+				if(h[0] < 1 || h[1] < 1 || h[2] < 1) throw std::runtime_error("hex grid .ang " + name + " is missing NCOLS_ODD / NCOLS_EVEN / NROWS");
+				std::copy(h, h + 3, hex);
+				steps[0] = st[0];
+				steps[1] = st[1];
+				return true;
+			}
+
+			//@brief  : check if a file exists and can be opened
+			inline bool fileExists(const std::string& f) {return !f.empty() && std::ifstream(f.c_str()).good();}
+
+			//@brief      : recursively search a folder for a file name
+			//@param dir  : folder to search
+			//@param name : file name to find (exact, without folders)
+			//@param depth: remaining recursion depth
+			//@return     : full path of the first match (folders visited in sorted order), or "" if not found
+			inline std::string findFile(const std::string& dir, const std::string& name, const int depth = 8) {
+			#if defined(_WIN32)
+				return "";
+			#else
+				if(depth < 0) return "";
+				DIR* d = opendir(dir.c_str());
+				if(NULL == d) return "";
+				std::vector<std::string> subs;
+				std::string found;
+				for(dirent* e = readdir(d); NULL != e; e = readdir(d)) {
+					const std::string n(e->d_name);
+					if(n.empty() || '.' == n[0]) continue;
+					const std::string full = dir + "/" + n;
+					struct stat st;
+					if(0 != stat(full.c_str(), &st)) continue;
+					if(S_ISDIR(st.st_mode)) subs.push_back(full);
+					else if(n == name) {found = full; break;}
+				}
+				closedir(d);
+				if(!found.empty()) return found;
+				std::sort(subs.begin(), subs.end());
+				for(const std::string& s : subs) {
+					found = findFile(s, name, depth - 1);
+					if(!found.empty()) return found;
+				}
+				return "";
+			#endif
+			}
+
+			//@brief : get the master pattern database folders to search
+			//@return: folders from EMSPHINX_SHT_DB (':' separated) followed by the database in the source tree (if any)
+			inline std::vector<std::string> shtDatabases() {
+				std::vector<std::string> dirs;
+				char const * env = std::getenv("EMSPHINX_SHT_DB");
+				if(NULL != env) {
+					const std::string str(env);
+					size_t start = 0;
+					while(start < str.size()) {
+						const size_t end = std::min(str.find(':', start), str.size());
+						if(end > start) dirs.push_back(str.substr(start, end - start));
+						start = end + 1;
+					}
+				}
+			#ifdef EMSPHINX_SHT_DB_DEFAULT
+				dirs.push_back(EMSPHINX_SHT_DB_DEFAULT);
+			#endif
+				return dirs;
+			}
+
+			//@brief      : find a master pattern file
+			//@param ipath: input path from the namelist
+			//@param name : master pattern file name from the namelist
+			//@return     : path to the file to read (throws if it can't be found)
+			//@note       : looks for (in order) an absolute path, ipath + name, then name inside each database folder
+			//              (as a relative path, then by file name anywhere below the folder)
+			inline std::string findMaster(const std::string& ipath, const std::string& name) {
+				if(!name.empty() && '/' == name[0] && fileExists(name)) return name;
+				if(fileExists(ipath + name)) return ipath + name;
+				const size_t slash = name.find_last_of("/\\");
+				const std::string base = std::string::npos == slash ? name : name.substr(slash + 1);
+				for(const std::string& db : shtDatabases()) {
+					if(fileExists(db + "/" + name)) return db + "/" + name;
+					const std::string f = findFile(db, base);
+					if(!f.empty()) return f;
+				}
+				std::string msg = "master pattern file '" + name + "' not found in ipath ('" + ipath + "')";
+				for(const std::string& db : shtDatabases()) msg += " or below '" + db + "'";
+				throw std::runtime_error(msg + " (file names must match exactly, including spaces and brackets)");
+			}
+		}
 
 		//@brief: encapsulation of all the parameters needed for EBSD indexing
 		struct Namelist {
@@ -58,6 +176,10 @@ namespace emsphinx {
 			int32_t                  circRad        ;//circular mask radius
 			bool                     gausBckg       ;//should a gaussian background subtraction be applied
 			int32_t                  nRegions       ;//AHE tile count
+			int32_t                  nparRad        ;//NPAR  neighbor pattern averaging window half width (0 for off)
+			int32_t                  nlparRad       ;//NLPAR non-local pattern averaging search window half width (0 for off)
+			double                   nlparLam       ;//NLPAR smoothing parameter lambda
+			std::string              parFile        ;//name of averaged pattern file to write (relative to opath, empty for automatic)
 
 			double                   delta          ;//unbinned pixel size in microns
 			std::string              ven            ;//pattern center type
@@ -66,7 +188,9 @@ namespace emsphinx {
 
 			int32_t                  scanDims[2]    ;//scan width and height in pixels
 			double                   scanSteps[2]   ;//pixel width and height in microns
+			int                      hexGrid[3]     ;//NCOLS_ODD, NCOLS_EVEN, NROWS of a hexagonal grid scan (zeros for a square grid)
 			std::string              scanFile       ;//scan file to read dimensions from
+			std::string              scanError      ;//why reading scanFile failed (if it did)
 			std::string              scanName       ;//scan file to read pixel size from
 			RoiSelection             roi            ;//indexing region of interest
 
@@ -88,13 +212,13 @@ namespace emsphinx {
 			void clearInputs() {ipath = patFile = patName = pSymFile = ""; masterFiles.clear();}
 
 			//@brief: clear the pattern file image processing
-			void clearImPrc() {patDims[0] = patDims[1] = -1; circRad = -1; gausBckg = false; nRegions = 0;}
+			void clearImPrc() {patDims[0] = patDims[1] = -1; circRad = -1; gausBckg = false; nRegions = 0; nparRad = nlparRad = 0; nlparLam = 0.7; parFile.clear();}
 
 			//@brief: clear the pattern center
 			void clearPctr() {ven = "EMsoft"; pctr[0] = pctr[1] = pctr[2] = NAN; thetac = delta = NAN;}
 
 			//@brief: clear the scan dimensions
-			void clearDims() {scanDims[0] = scanDims[1] = -1; scanSteps[0] = scanSteps[1] = NAN; scanFile = scanName = ""; roi.clear();}
+			void clearDims() {scanDims[0] = scanDims[1] = -1; scanSteps[0] = scanSteps[1] = NAN; hexGrid[0] = hexGrid[1] = hexGrid[2] = 0; scanFile = scanName = ""; roi.clear();}
 
 			//@brief: clear indexing parameters
 			void clearIdxPrm() {bw = -1; normed = false; refine = false; nThread = 0; batchSize = 0;}
@@ -191,6 +315,10 @@ namespace emsphinx {
 			circRad      = -1                        ;
 			gausBckg     = false                     ;
 			nRegions     = 10                        ;
+			nparRad      = 0                         ;
+			nlparRad     = 0                         ;
+			nlparLam     = 0.7                       ;
+			parFile      = ""                        ;
 			delta        = 50.0                      ;
 			ven          = "EMsoft"                  ;
 			pctr[0]      = 0.0                       ;
@@ -201,6 +329,7 @@ namespace emsphinx {
 			scanDims[1]  = 256                       ;
 			scanSteps[0] = 1.0                       ;
 			scanSteps[1] = 1.0                       ;
+			hexGrid[0] = hexGrid[1] = hexGrid[2] = 0 ;
 			roi.clear();
 			bw           = 68                        ;
 			normed       = true                      ;
@@ -242,16 +371,22 @@ namespace emsphinx {
 					//do nothing (we don't need patdset)
 			}
 			if(!pSymFile.empty()) patFile = ipath + patFile;
-			for(std::string& str : masterFiles) str = ipath + str;
+			for(std::string& str : masterFiles) str = detail::findMaster(ipath, str);//ipath, then the SHT database (EMSPHINX_SHT_DB)
 
 			//parse scan dimensions (before pattern center since this will overwrite values)
-			try{
-				scanFile = ipath + nml.getString("scandims");//try to get scan dims as a file name
+			bool scanIsFile = true;
+			try {nml.getString("scandims");} catch (std::runtime_error&) {scanIsFile = false;}
+			if(scanIsFile) {//scan dims from a file name
+				scanFile = ipath + nml.getString("scandims");
 				const bool h5Scn = H5::H5File::isHdf5(patFile);
 				if(h5Scn) scanName = nml.getString("scanname");
-				if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile);
+				if(detail::readAngHexGrid(scanFile, hexGrid, scanSteps)) {//hex grid .ang: indexed as a square grid
+					scanDims[0] = std::min(hexGrid[0], hexGrid[1]);
+					scanDims[1] = hexGrid[2];
+				} else if(!readScanFile()) throw std::runtime_error("failed to read scan dimensions from " + scanFile + ": " + scanError
+					+ " (or give them as numbers: scandims = columns, rows, xstep, ystep)");
 				pctr[0] = pctr[1] = pctr[2] = thetac = NAN;
-			} catch (std::runtime_error&) {
+			} else {
 				//if we didn't get a file name check for scan dimensions
 				std::vector<double> dims = nml.getDoubles("scandims");
 				if(3 != dims.size() && 4 != dims.size()) throw std::runtime_error("expected a filename or dimensions + resolution for 'scandims' in namelist");
@@ -262,6 +397,21 @@ namespace emsphinx {
 				scanDims [1] = (uint32_t) dims[1];
 				scanSteps[0] = dims[2];
 				scanSteps[1] = dims.back();
+
+				//optional: hexagonal grid scan, hexgrid = NCOLS_ODD, NCOLS_EVEN (scandims = min of the two, NROWS, xstep, ystep)
+				std::vector<int> hg;
+				try {
+					hg = nml.getInts("hexgrid");
+				} catch (std::runtime_error& e) {
+					if(0 != std::string(e.what()).find("couldn't find")) throw;
+				}
+				if(!hg.empty()) {
+					if(2 != hg.size() || hg[0] < 1 || hg[1] < 1) throw std::runtime_error("hexgrid must be NCOLS_ODD, NCOLS_EVEN");
+					if(scanDims[0] != std::min(hg[0], hg[1])) throw std::runtime_error("with hexgrid, the scandims width must be the smaller of NCOLS_ODD and NCOLS_EVEN");
+					hexGrid[0] = hg[0];
+					hexGrid[1] = hg[1];
+					hexGrid[2] = scanDims[1];
+				}
 			}
 			roi.from_string(nml.getString("roimask"));
 
@@ -274,6 +424,15 @@ namespace emsphinx {
 			circRad  =          nml.getInt ("circmask");
 			gausBckg =          nml.getBool("gausbckg");
 			nRegions = (size_t) nml.getInt ("nregions");//adaptive histogram grid resolution
+
+			//optional neighbor pattern averaging
+			try {nparRad  = nml.getInt   ("npar"       );} catch (...) {nparRad  = 0  ;}
+			try {nlparRad = nml.getInt   ("nlpar"      );} catch (...) {nlparRad = 0  ;}
+			try {nlparLam = nml.getDouble("nlparlambda");} catch (...) {nlparLam = 0.7;}
+			try {parFile  = nml.getString("parfile"    );} catch (...) {parFile.clear();}
+			if(nparRad < 0 || nlparRad < 0) throw std::runtime_error("npar / nlpar must be >= 0");
+			if(nparRad > 0 && nlparRad > 0) throw std::runtime_error("use either npar or nlpar, not both");
+			if(!(nlparLam > 0)) throw std::runtime_error("nlparlambda must be positive");
 
 			//parse pattern center
 			delta  = nml.getDouble("delta" );
@@ -359,6 +518,16 @@ namespace emsphinx {
 			ss << "! how many regions should be used for adaptive histogram equalization (0 for no AHE)\n";
 			ss << " nregions   = " << nRegions << ",\n";
 			ss << "\n";
+			ss << "! neighbor pattern averaging before indexing (0 to disable), the value is the window half width:\n";
+			ss << "!   npar : plain average of the (2n+1)x(2n+1) neighborhood (1 -> 3x3)\n";
+			ss << "!   nlpar: similarity weighted (non-local) average over a (2n+1)x(2n+1) search window (3 -> 7x7), keeps grain boundaries sharp\n";
+			ss << "! nlparlambda: NLPAR smoothing strength (larger averages more, ~0.5-1.2)\n";
+			ss << "! the averaged patterns are saved in opath as <patfile>_npar.up2 / <patfile>_nlpar.up2 (or 'parfile') and can be reused as patfile\n";
+			ss << " npar       = " << nparRad << ",\n";
+			ss << " nlpar      = " << nlparRad << ",\n";
+			ss << " nlparlambda= " << nlparLam << ",\n";
+			if(!parFile.empty()) ss << " parfile    = '" << parFile << "',\n";
+			ss << "\n";
 			ss << "\n";
 			ss << "!#################################################################\n";
 			ss << "! Camera Calibration\n";
@@ -392,6 +561,10 @@ namespace emsphinx {
 			ss << "! x, y, sx, sy for an x by y scan with rectangular pixels of 'sx' by 'sy' microns\n";
 			ss << "! string to read dimensions from a scan file (*.ang, *.ctf, or *.h5)\n";
 			ss << " scandims   = " << scanDims[0] << ", " << scanDims[1] << ", " << scanSteps[0] << ", " << scanSteps[1] << ",\n";//fortran version can't be string
+			if(hexGrid[0] > 0) {
+				ss << "! hexagonal grid scan: NCOLS_ODD, NCOLS_EVEN (indexed as a square grid of the shorter rows)\n";
+				ss << " hexgrid    = " << hexGrid[0] << ", " << hexGrid[1] << ",\n";
+			}
 			ss << "\n";
 			if(!scanName.empty()) {
 				ss << "! h5 path of scan data folder if scandims is an h5 file (ignored otherwise)\n";
@@ -559,9 +732,12 @@ namespace emsphinx {
 				scanSteps[0] = om      .xStep ;
 				scanSteps[1] = om      .yStep ;
 				return true;
+			} catch (std::exception& e) {
+				scanError = e.what();
 			} catch (...) {
+				scanError = "unknown error";
 			}
-			
+
 			//if we made it to here we were unable to parse the values of interest
 			pctr[0]         =  0      ;//x pattern center (emsoft)
 			pctr[1]         =  0      ;//y pattern center (emsoft)

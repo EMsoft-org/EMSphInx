@@ -104,3 +104,65 @@ target_link_libraries(TestXCorr  ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
 # include/util/*
 target_link_libraries(TestNML                      ${HDF5_LIBRARIES})
 
+
+################################
+#          GPU backend         #
+################################
+
+# validates the GPU math against the CPU implementation on the host (no GPU required)
+add_executable(TestGpuMath ${CMAKE_CURRENT_LIST_DIR}/gpu/xcorr_math.cpp)
+target_link_libraries(TestGpuMath ${FFTW_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(TestGpuMath ${FFTW_DEPENDS})
+endif()
+
+# checks the batched (GPU) indexing orchestration against Indexer::indexImage using a host emulation of the engine (no GPU required)
+add_executable(TestGpuBatch ${CMAKE_CURRENT_LIST_DIR}/gpu/batch_indexer.cpp)
+target_link_libraries(TestGpuBatch ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(TestGpuBatch ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(TestGpuBatch hdf5)
+endif()
+
+# IndexEBSD on the host emulation of the GPU engine: the GPU indexing path (and, with float FFTW,
+# --gpu-float) end to end without a GPU
+add_executable(IndexEBSDHostGpu ${CMAKE_CURRENT_LIST_DIR}/gpu/host_index_ebsd.cpp)
+target_include_directories(IndexEBSDHostGpu PRIVATE ${CMAKE_CURRENT_LIST_DIR}/gpu)
+target_link_libraries(IndexEBSDHostGpu ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(IndexEBSDHostGpu ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(IndexEBSDHostGpu hdf5)
+endif()
+
+# end to end comparison of the CUDA engine against the CPU correlators (requires a GPU, exits 77 when none is present)
+if(EMSPHINX_BUILD_CUDA)
+	add_executable(TestGpuXCorr ${CMAKE_CURRENT_LIST_DIR}/gpu/xcorr_gpu.cpp)
+	target_link_libraries(TestGpuXCorr ${FFTW_LIBRARIES} emsphinx_gpu)
+	if(${EMSPHINX_BUILD_FFTW})
+		add_dependencies(TestGpuXCorr ${FFTW_DEPENDS})
+	endif()
+endif()
+
+################################
+#      regression testing      #
+################################
+
+# simulate an EDAX style scan (.up1 + .ang ground truth + namelist) from an SHT master pattern
+add_executable(MakeTestScan ${CMAKE_CURRENT_LIST_DIR}/regress/make_scan.cpp)
+target_link_libraries(MakeTestScan ${FFTW_LIBRARIES} ${HDF5_LIBRARIES})
+
+# symmetry aware point by point comparison of two orientation maps
+add_executable(CompareMaps ${CMAKE_CURRENT_LIST_DIR}/regress/compare_maps.cpp)
+target_link_libraries(CompareMaps ${HDF5_LIBRARIES})
+
+if(${EMSPHINX_BUILD_FFTW})
+	add_dependencies(MakeTestScan ${FFTW_DEPENDS})
+endif()
+if(${EMSPHINX_BUILD_HDF5})
+	add_dependencies(MakeTestScan hdf5)
+	add_dependencies(CompareMaps  hdf5)
+endif()

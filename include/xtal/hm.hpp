@@ -161,6 +161,7 @@ namespace xtal {
 	};
 }
 
+#include <cstdint>
 #include <stdexcept>
 #include <cctype>
 #include <algorithm>

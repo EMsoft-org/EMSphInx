@@ -119,6 +119,41 @@ namespace emsphinx {
 		//@return: unique pointer to copy of current processor
 		std::unique_ptr<Indexer> clone() const {return std::unique_ptr<Indexer>(new Indexer(mBw, std::move(prc->clone()), std::move(prj->clone()), xc));}
 
+		//@brief       : process an image, back project to the sphere, and compute its spherical harmonic coefficients
+		//@param    pat: pointer to image in row major order
+		//@param    out: location to write mBw * mBw harmonic coefficients (\hat{g}^l_m at m * mBw + l)
+		//@template Pix: pixel type of image (will be cast to Real)
+		//@return      : image quality
+		//@note        : used by batched (GPU) indexing, equivalent to the first step of indexImage
+		template <typename Pix>
+		Real computeSpectra(Pix* pat, std::complex<Real> * const out) {
+			const Real iq = computeHarmonics(pat);
+			std::copy(gln.cbegin(), gln.cend(), out);
+			return iq;
+		}
+
+		//@brief    : fill a list of results with empty (invalid) results
+		//@param res: results to clear
+		//@param n  : number of results
+		static void clearResults(Result<Real>*const res, const size_t n);
+
+		//@brief    : insert a result into a sorted list of the top n results (if it is good enough)
+		//@param res: sorted results (largest correlation first)
+		//@param n  : number of results
+		//@param r  : result to insert
+		static void insertResult(Result<Real>*const res, const size_t n, const Result<Real>& r);
+
+		//@brief    : compute the orientation of a pseudo symmetric variant of a correlation result
+		//@param eu : ZYZ euler angles of correlation result
+		//@param q  : pseudo symmetric misorientation (crystal frame)
+		//@param out: location to write ZYZ euler angles of pseudo symmetric variant
+		static void pseudoSymEuler(Real const * const eu, const xtal::Quat<Real>& q, Real * const out);
+
+		//@brief    : convert results from ZYZ euler angles in the detector frame to sample -> crystal quaternions
+		//@param res: results to convert (euler angles in qu[0,1,2])
+		//@param n  : number of results
+		void finalizeResults(Result<Real>*const res, const size_t n) const;
+
 		protected:
 
 			//@brief   : process an image, unproject to the sphere, and compute spherical harmonic coefficients
@@ -214,54 +249,77 @@ namespace emsphinx {
 	template <typename Real>
 	template <typename Pix>
 	void Indexer<Real>::indexImage(Pix* pat, Result<Real>*const res, const size_t n, const bool ref) {
-		//fill output with empty result
-		for(size_t i = 0; i < n; i++) {
-			res[i].corr  =  0;//only keep something with a positive phase
-			res[i].phase = -1;//start with 'bad' phase
-			std::fill(res[i].qu, res[i].qu+4, Real(0));
-		}
+		clearResults(res, n);//fill output with empty result
 		const Real iq = computeHarmonics(pat);//do image processing, back project to sphere, and compute spherical harmonic transform
 
 		//loop over phases
-		xtal::Quat<Real> q0;
 		Real eu[3];
 		for(size_t p = 0; p < pSym.size(); p++) {
 			//compute cross correlation with phase
 			Result<Real> r = correlate(p, gln.data(), ref);
 			r.iq = iq;
 			r.phase = (int)p;
-
-			//save the result if it is good enough
-			size_t idx = std::distance(res, std::upper_bound(res, res+n, r));//determine where in sorted list of outputs this falls (should we keep it)
-			if(idx < n) {//this is good enough to bump at least 1 result of the list
-				for(size_t i = n-1; i != idx; i--) res[i] = res[i-1];//loop from back to front shifting results down one
-				res[idx] = r;//insert this result into the list
-			}
+			insertResult(res, n, r);//save the result if it is good enough
 
 			//check pseudo symmetric misorientations
-			xtal::zyz2qu(r.qu, q0.data());//convert to quaternion
+			const Real eu0[3] = {r.qu[0], r.qu[1], r.qu[2]};
 			for(const xtal::Quat<Real>& q : pSym[p]) {
-				//compute psuedo-symmetric orientation (order may be wrong here)
-				//q0 is the quaternion to rotate from crystal -> sample
-				//psuedo sym is in crystal frame
-				//q may need to be conjugated depending on how they are input
-				xtal::Quat<Real> qp = q0 * q;//first apply psuedo symmetry (q) then registered orientation (q0)
-				xtal::qu2zyz(qp.data(), eu);//convert back to to euler angles
-
-				//do refinement
-				r = refine(p, gln.data(), eu);
+				pseudoSymEuler(eu0, q, eu);//compute psuedo-symmetric orientation
+				r = refine(p, gln.data(), eu);//do refinement
 				r.iq = iq;
-
-				//save the result if it is good enough
-				idx = std::distance(res, std::upper_bound(res, res+n, r));//determine where in sorted list of outputs this falls (should we keep it)
-				if(idx < n) {//this is good enough to bump at least 1 result of the list
-					for(size_t i = n-1; i != idx; i--) res[i] = res[i-1];//loop from back to front shifting results down one
-					res[idx] = r;//insert this result into the list
-				}
+				insertResult(res, n, r);//save the result if it is good enough
 			}
 		}
 
-		//loop over results converting to quaterions
+		finalizeResults(res, n);//loop over results converting to quaterions
+	}
+
+	//@brief    : fill a list of results with empty (invalid) results
+	//@param res: results to clear
+	//@param n  : number of results
+	template <typename Real>
+	void Indexer<Real>::clearResults(Result<Real>*const res, const size_t n) {
+		for(size_t i = 0; i < n; i++) {
+			res[i].corr  =  0;//only keep something with a positive phase
+			res[i].phase = -1;//start with 'bad' phase
+			std::fill(res[i].qu, res[i].qu+4, Real(0));
+		}
+	}
+
+	//@brief    : insert a result into a sorted list of the top n results (if it is good enough)
+	//@param res: sorted results (largest correlation first)
+	//@param n  : number of results
+	//@param r  : result to insert
+	template <typename Real>
+	void Indexer<Real>::insertResult(Result<Real>*const res, const size_t n, const Result<Real>& r) {
+		const size_t idx = std::distance(res, std::upper_bound(res, res+n, r));//determine where in sorted list of outputs this falls (should we keep it)
+		if(idx < n) {//this is good enough to bump at least 1 result of the list
+			for(size_t i = n-1; i != idx; i--) res[i] = res[i-1];//loop from back to front shifting results down one
+			res[idx] = r;//insert this result into the list
+		}
+	}
+
+	//@brief    : compute the orientation of a pseudo symmetric variant of a correlation result
+	//@param eu : ZYZ euler angles of correlation result
+	//@param q  : pseudo symmetric misorientation (crystal frame)
+	//@param out: location to write ZYZ euler angles of pseudo symmetric variant
+	template <typename Real>
+	void Indexer<Real>::pseudoSymEuler(Real const * const eu, const xtal::Quat<Real>& q, Real * const out) {
+		//compute psuedo-symmetric orientation (order may be wrong here)
+		//q0 is the quaternion to rotate from crystal -> sample
+		//psuedo sym is in crystal frame
+		//q may need to be conjugated depending on how they are input
+		xtal::Quat<Real> q0;
+		xtal::zyz2qu(eu, q0.data());//convert to quaternion
+		xtal::Quat<Real> qp = q0 * q;//first apply psuedo symmetry (q) then registered orientation (q0)
+		xtal::qu2zyz(qp.data(), out);//convert back to to euler angles
+	}
+
+	//@brief    : convert results from ZYZ euler angles in the detector frame to sample -> crystal quaternions
+	//@param res: results to convert (euler angles in qu[0,1,2])
+	//@param n  : number of results
+	template <typename Real>
+	void Indexer<Real>::finalizeResults(Result<Real>*const res, const size_t n) const {
 		for(size_t i = 0; i < n; i++) {
 			xtal::zyz2qu(res[i].qu, res[i].qu);//convert to quaternion
 			xtal::quat::mul(Indexer<Real>::quNp.data(), res[i].qu, res[i].qu);//correct for rotated detector frame

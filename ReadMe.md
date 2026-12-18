@@ -37,6 +37,17 @@ Run cmake and build, if you would like to build the GUIs you can optionally set 
 
 FFTW can compile SIMD instructions on some platforms even if they are not available on the current hardware. If you encounter illegal instructions at runtime try compiling with SIMD disabled (-DEMSPHINX_FFTW_SIMD=OFF). AVX2 instructions are disabled by default but can be enabled with EMSPHINX_FFTW_AVX2.
 
+## GPU / HPC build
+This fork can run the cross correlation, peak search and refinement on NVIDIA GPUs (CUDA, cuFFT, cuBLAS), across several GPUs in one node:
+
+> cmake ../EMSphInx -DEMSPHINX_BUILD_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="80-real;90"
+
+> IndexEBSD --gpu scan.nml
+
+See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements.
+
+To submit and download jobs from a Mac without the terminal, see [mac/README.md](mac/README.md) (the EMSphInx Remote app).
+
 ## Documentation
 
 Detailed documentation is available for the EMSphInxEBSD GUI program on [readthedocs](https://emsphinx.readthedocs.io/en/latest/). The functionality of the commandline programs is mostly equivlanet to the GUI and instruction are printed by running the program with no arguments.

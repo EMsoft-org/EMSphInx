@@ -36,6 +36,7 @@
 //      test program for functions in include/xtal/position.hpp       //
 ////////////////////////////////////////////////////////////////////////
 
+#include <cstdint>
 #include <iostream>
 
 namespace xtal {

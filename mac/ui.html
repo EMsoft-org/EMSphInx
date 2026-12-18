@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMSphInx Remote</title>
+<style>
+	:root {
+		--bg: #f5f5f7; --panel: #ffffff; --text: #1d1d1f; --muted: #6e6e73; --line: #d9d9de;
+		--accent: #0a66c2; --accent-weak: #e7f0fa; --ok: #1a7f37; --warn: #9a6700; --bad: #c0392b;
+		--radius: 10px; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+	}
+	@media (prefers-color-scheme: dark) {
+		:root { --bg: #1c1c1e; --panel: #2c2c2e; --text: #f2f2f7; --muted: #a1a1a6; --line: #3a3a3c;
+			--accent: #4ea1ff; --accent-weak: #1f3247; --ok: #4cc06a; --warn: #e3b341; --bad: #ff6b6b; }
+	}
+	* { box-sizing: border-box; }
+	body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+		background: var(--bg); color: var(--text); display: flex; min-height: 100vh; }
+	nav { width: 210px; flex: none; padding: 18px 12px; border-right: 1px solid var(--line); background: var(--panel); }
+	nav h1 { font-size: 16px; margin: 0 8px 2px; }
+	nav .sub { color: var(--muted); font-size: 12px; margin: 0 8px 16px; }
+	nav button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text);
+		padding: 8px 10px; border-radius: 8px; font: inherit; cursor: pointer; margin-bottom: 2px; }
+	nav button:hover { background: var(--bg); }
+	nav button.active { background: var(--accent-weak); color: var(--accent); font-weight: 600; }
+	#conn { margin: 16px 8px 0; font-size: 12px; color: var(--muted); }
+	.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--muted); vertical-align: 1px; }
+	.dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+	main { flex: 1; padding: 22px 28px 60px; max-width: 1000px; }
+	h2 { font-size: 20px; margin: 0 0 4px; }
+	.lead { color: var(--muted); margin: 0 0 18px; }
+	section.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 16px; }
+	section.card h3 { margin: 0 0 12px; font-size: 14px; }
+	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 14px; }
+	.grid.wide { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+	label.f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+	label.f span.hint { font-size: 11px; }
+	input[type=text], input[type=number], select, textarea {
+		font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; width: 100%; }
+	input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+	.row { display: flex; gap: 8px; align-items: center; }
+	.row > input[type=text] { flex: 1; }
+	label.chk { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+	button.b { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+		border-radius: 7px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+	button.b:hover { border-color: var(--accent); }
+	button.p { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+	button.d { color: var(--bad); }
+	button:disabled { opacity: .5; cursor: default; }
+	.actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+	.info { font-size: 12px; color: var(--muted); margin-top: 8px; }
+	.info b { color: var(--text); font-weight: 600; }
+	pre { font: 12px/1.4 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; overflow: auto; max-height: 420px; white-space: pre-wrap; margin: 0; }
+	table { width: 100%; border-collapse: collapse; font-size: 13px; }
+	th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+	td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+	td .b { padding: 3px 8px; font-size: 12px; }
+	.state { font-weight: 600; font-size: 12px; }
+	.state.RUNNING, .state.COMPLETED { color: var(--ok); }
+	.state.PENDING, .state.CONFIGURING { color: var(--warn); }
+	.state.FAILED, .state.CANCELLED, .state.TIMEOUT, .state.OUT_OF_MEMORY, .state.NODE_FAIL { color: var(--bad); }
+	.mats { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); margin-top: 8px; }
+	.mats label { display: flex; gap: 8px; padding: 5px 10px; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 13px; }
+	.mats label:last-child { border-bottom: 0; }
+	.mats .kv { margin-left: auto; color: var(--muted); font-size: 12px; }
+	.pill { display: inline-block; background: var(--accent-weak); color: var(--accent); border-radius: 99px; padding: 2px 10px; font-size: 12px; margin: 6px 6px 0 0; }
+	#toast { position: fixed; right: 18px; bottom: 18px; max-width: 440px; background: var(--panel); border: 1px solid var(--line);
+		border-radius: var(--radius); padding: 12px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.15); display: none; white-space: pre-wrap; }
+	#toast.err { border-color: var(--bad); }
+	#task { margin-top: 12px; display: none; }
+	input.fromfile { border-color: var(--good, #1a7f37); background: color-mix(in srgb, var(--good, #1a7f37) 8%, transparent); }
+	img.ipf { max-width: 100%; image-rendering: pixelated; border-radius: 7px; border: 1px solid var(--line); margin-top: 10px; }
+	.hidden { display: none !important; }
+	.muted { color: var(--muted); }
+</style>
+</head>
+<body>
+<nav>
+	<h1>EMSphInx Remote</h1>
+	<div class="sub">GPU EBSD indexing on your cluster</div>
+	<button data-tab="job" class="active">New indexing job</button>
+	<button data-tab="jobs">Jobs</button>
+	<button data-tab="maint">Install &amp; update</button>
+	<button data-tab="conn">Connection</button>
+	<div id="conn"><span class="dot" id="conndot"></span><span id="conntext">not checked</span></div>
+	<div style="margin:24px 8px 0"><button class="b" id="quit" title="Stop the app (the cluster connection stays logged in)">Quit app</button></div>
+</nav>
+
+<main>
+<!-- ============================== new job ============================== -->
+<div id="tab-job">
+	<h2>New indexing job</h2>
+	<p class="lead">Choose your scan files, check the values read from them, pick a material and submit. Files are uploaded to the cluster and indexed on a GPU.</p>
+
+	<section class="card">
+		<h3>1. Scan files</h3>
+		<div class="grid wide">
+			<label class="f">Patterns (.up1, .up2, .ebsp, .h5, or a folder of <i>scan</i>_x#y#.jpg images) <span class="hint">an image folder named like the scan file is found automatically</span>
+				<div class="row"><input type="text" id="patfile" placeholder="C:\data\scan.up1 or C:\data\scan"><button class="b" data-choose="patfile">File…</button><button class="b" data-choose="patfile" data-kind="folder" title="A folder with one image per pattern">Folder…</button></div>
+			</label>
+			<label class="f">Scan file (.ang or OIM .osc) <span class="hint">scan size and pattern center; found automatically next to the patterns, an .osc is converted to .ang</span>
+				<div class="row"><input type="text" id="angfile" placeholder="/Users/you/data/scan.ang"><button class="b" data-choose="angfile">Choose…</button></div>
+			</label>
+		</div>
+		<div class="grid" style="margin-top:12px">
+			<label class="f">Job name<input type="text" id="name" placeholder="scan"></label>
+			<label class="f hidden" id="patdset-wrap">HDF5 pattern dataset<input type="text" id="patdset" placeholder="Scan 1/EBSD/Data/Pattern"></label>
+		</div>
+		<div class="info" id="fileinfo"></div>
+		<details id="batchbox" style="margin-top:12px"><summary><b>Batch:</b> more scans with the same settings <span class="muted" id="batchcount"></span></summary>
+			<p class="info">Each scan becomes its own job with the material, indexing and resource settings below. Pattern size, pattern center and scan size are read from each scan's own files (its .ang must be next to it). The scan above is included.</p>
+			<textarea id="batchfiles" rows="5" style="width:100%;font-family:monospace" placeholder="one pattern file per line"></textarea>
+			<div class="actions" style="margin-top:6px">
+				<button class="b" id="batchadd">Add files…</button>
+				<button class="b" id="batchfolder">Add all scans in a folder…</button>
+				<button class="b" id="batchclear">Clear</button>
+			</div>
+		</details>
+	</section>
+
+	<section class="card">
+		<h3>2. Geometry <span class="muted" style="font-weight:400">(filled in from the files, check against your microscope)</span></h3>
+		<div class="grid">
+			<label class="f">Pattern width (px)<input type="number" id="patw" min="1"></label>
+			<label class="f">Pattern height (px)<input type="number" id="path" min="1"></label>
+			<label class="f">Pattern center x*<input type="number" id="pcx" step="0.0001"></label>
+			<label class="f">Pattern center y*<input type="number" id="pcy" step="0.0001"></label>
+			<label class="f">Pattern center z*<input type="number" id="pcz" step="0.0001"></label>
+			<label class="f">Pattern center convention
+				<select id="vendor"><option>EDAX</option><option>Oxford</option><option>Bruker</option><option>EMsoft</option></select></label>
+			<label class="f">Camera tilt (°)<input type="number" id="thetac" step="0.1" value="10"></label>
+			<label class="f">Detector pixel size (µm)<input type="number" id="delta" step="0.1" value="59.2"></label>
+		</div>
+		<div class="grid" id="manualscan" style="margin-top:12px">
+			<label class="f">Scan columns<input type="number" id="cols" min="1"></label>
+			<label class="f">Scan rows<input type="number" id="rows" min="1"></label>
+			<label class="f">Step x (µm)<input type="number" id="xstep" step="0.001"></label>
+			<label class="f">Step y (µm)<input type="number" id="ystep" step="0.001"></label>
+		</div>
+		<div class="info" id="geominfo"></div>
+	</section>
+
+	<section class="card">
+		<h3>3. Material</h3>
+		<div class="row">
+			<input type="text" id="matsearch" placeholder="Search, e.g. nickel 20kV">
+			<button class="b" id="matrefresh" title="Reload the list from the cluster">Refresh list</button>
+		</div>
+		<div class="mats" id="matlist"><div class="info" style="padding:10px">Connect to load the master pattern database.</div></div>
+		<div id="matsel"></div>
+		<div class="info">Pick the file for your accelerating voltage. Database files are for 70° sample tilt unless the name says otherwise. <b>Multi-phase</b> (e.g. FCC + HCP): select one file per phase, all with the same kV and tilt; each point is indexed as the best matching phase.</div>
+	</section>
+
+	<section class="card">
+		<h3>4. Indexing</h3>
+		<div class="grid">
+			<label class="f">Bandwidth <span class="hint">higher: more precise, slower</span>
+				<select id="bw"><option>53</option><option selected>68</option><option>88</option><option>113</option><option>128</option><option>158</option></select></label>
+			<label class="f">Pattern averaging
+				<select id="average"><option value="none">None</option><option value="npar">NPAR (plain neighbor mean)</option><option value="nlpar">NLPAR (similarity weighted)</option></select></label>
+			<label class="f avg">Window <select id="avg_radius"><option value="1">3×3</option><option value="2">5×5</option><option value="3" selected>7×7</option></select></label>
+			<label class="f avg-nl">NLPAR strength (λ)<input type="number" id="nlpar_lambda" step="0.05" value="0.7"></label>
+			<label class="f">Region of interest <span class="hint">x0, y0, width, height (empty: whole scan)</span><input type="text" id="roi" placeholder="0, 0, 50, 50"></label>
+			<label class="f">Circular mask<select id="circmask"><option value="-1">None</option><option value="0">Largest circle</option></select></label>
+			<label class="f">Contrast regions (AHE)<input type="number" id="nregions" value="10" min="0"></label>
+		</div>
+		<div class="row" style="gap:18px;margin-top:12px;flex-wrap:wrap">
+			<label class="chk"><input type="checkbox" id="refine" checked> Refine orientations</label>
+			<label class="chk"><input type="checkbox" id="normed" checked> Normalized correlation</label>
+			<label class="chk"><input type="checkbox" id="gausbckg"> Subtract Gaussian background</label>
+		</div>
+	</section>
+
+	<section class="card">
+		<h3>Preview <span class="muted" style="font-weight:400">(on this computer; updates when you change the settings above)</span></h3>
+		<div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+			<div>
+				<div class="info">
+					<select id="mapkind" style="font-size:12px;width:auto;padding:2px 4px"><option value="ipf">IPF-Z map</option><option value="phase">Phase map</option></select>
+					from the .ang · click a point</div>
+				<div style="position:relative;display:inline-block">
+					<img id="ipfimg" alt="" style="width:240px;image-rendering:pixelated;cursor:crosshair;display:block;background:#222">
+					<div id="ipfmark" style="position:absolute;width:9px;height:9px;border:2px solid #fff;outline:1px solid #000;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;display:none"></div>
+				</div>
+			</div>
+			<div style="width:150px">
+				<div class="info">Phases</div>
+				<div id="phaselegend" class="info"></div>
+				<div class="info" id="ipfkey" style="margin-top:8px">IPF colors (standard key):<br>cubic: <b style="color:#d22">001</b> <b style="color:#2a2">101</b> <b style="color:#22d">111</b><br>hexagonal: <b style="color:#d22">0001</b> <b style="color:#2a2">2̅1̅1̅0</b> <b style="color:#22d">101̅0</b></div>
+			</div>
+			<div><div class="info">Raw pattern</div><img id="rawimg" alt="" style="width:190px;display:block;background:#222"></div>
+			<div><div class="info">With processing</div><img id="procimg" alt="" style="width:190px;display:block;background:#222"></div>
+		</div>
+		<div class="row" style="gap:10px;margin-top:8px">
+			<label class="f" style="width:90px">Point x<input type="number" id="pvx" value="0" min="0"></label>
+			<label class="f" style="width:90px">Point y<input type="number" id="pvy" value="0" min="0"></label>
+			<div class="info" id="pvinfo">Choose the scan files to see a preview.</div>
+		</div>
+	</section>
+
+	<section class="card">
+		<h3>5. Resources</h3>
+		<div class="grid">
+			<label class="f">GPUs<select id="gpus"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+			<label class="f">CPU cores per GPU<input type="number" id="cpus_per_gpu" value="20" min="1"></label>
+			<label class="f">Memory (GB)<input type="number" id="mem_gb" value="64" min="8"></label>
+			<label class="f">Time limit (hours)<input type="number" id="hours" value="4" min="0.25" step="0.25"></label>
+		</div>
+		<div class="actions">
+			<button class="b p" id="submit">Upload &amp; submit</button>
+			<button class="b" id="shownml">Show namelist</button>
+			<button class="b" id="testroi" title="Index only a 50 × 50 corner first, to check the settings quickly">Quick test (50 × 50 region)</button>
+		</div>
+		<div id="task"><pre id="tasklog"></pre></div>
+		<pre id="nmlview" class="hidden" style="margin-top:12px"></pre>
+	</section>
+</div>
+
+<!-- ============================== jobs ============================== -->
+<div id="tab-jobs" class="hidden">
+	<h2>Jobs</h2>
+	<p class="lead">Jobs submitted from this app. The list refreshes every 20 seconds while this page is open.</p>
+	<section class="card">
+		<div class="actions" style="margin:0 0 10px"><button class="b" id="jobsrefresh">Refresh</button><span class="info" id="jobsinfo"></span></div>
+		<table><thead><tr><th>Job</th><th>ID</th><th>Status</th><th>Time</th><th>Submitted</th><th></th></tr></thead><tbody id="jobrows"></tbody></table>
+	</section>
+	<section class="card hidden" id="jobdetail">
+		<h3 id="jobtitle"></h3>
+		<div class="actions" style="margin:0 0 10px">
+			<button class="b" id="jlog">Refresh log</button>
+			<button class="b" id="jpreview">Show IPF map</button>
+			<button class="b p" id="jdownload">Download results</button>
+			<button class="b d" id="jcancel">Cancel job</button>
+			<button class="b" id="jforget">Remove from list</button>
+		</div>
+		<pre id="joblog">…</pre>
+		<img class="ipf hidden" id="ipf" alt="IPF map">
+	</section>
+</div>
+
+<!-- ============================== maintenance ============================== -->
+<div id="tab-maint" class="hidden">
+	<h2>Install &amp; update</h2>
+	<p class="lead">Builds and tests run as short jobs on a GPU node (Kamiak only offers the CUDA modules there). Follow them on the Jobs page.</p>
+	<section class="card">
+		<h3>EMSphInx on the cluster</h3>
+		<div class="info" id="maintinfo">Check the connection first.</div>
+		<div class="actions">
+			<button class="b" data-maint="clone">Install (first time)</button>
+			<button class="b" data-maint="pull">Get latest version</button>
+			<button class="b p" data-maint="update_build">Update &amp; build</button>
+			<button class="b" data-maint="build">Build only</button>
+			<button class="b" data-maint="regress">Run regression tests (GPU)</button>
+		</div>
+		<pre id="maintout" class="hidden" style="margin-top:12px"></pre>
+	</section>
+</div>
+
+<!-- ============================== connection ============================== -->
+<div id="tab-conn" class="hidden">
+	<h2>Connection</h2>
+	<p class="lead">Log in once a day: <b>Log in</b> runs <code>opkssh login kamiak</code>, which opens the WSU Okta page in your browser. After that the app works without further prompts. (Without opkssh, a Terminal (Mac) or console (Windows) window opens for a normal ssh login instead.)</p>
+	<section class="card">
+		<div class="actions" style="margin-top:0">
+			<button class="b p" id="login">Log in</button>
+			<button class="b" id="check">Check connection</button>
+			<button class="b" id="logout">Disconnect</button>
+			<button class="b hidden" id="opkinstall" title="Checks for opkssh and downloads it into your user folder if it is missing">Check / install opkssh</button>
+		</div>
+		<pre id="connout" style="margin-top:12px">Not checked yet.</pre>
+	</section>
+	<section class="card hidden" id="opkcard">
+		<h3>WSU login settings for opkssh (Windows)</h3>
+		<p class="lead">opkssh needs WSU's Okta settings for the <code>kamiak</code> provider, stored in <code>%USERPROFILE%\.opk\config.yml</code>.
+		Click <b>Use WSU Kamiak settings</b> (the settings from WSU's <code>install_opkssh_config_windows.bat</code>, built in). Or: download WSU's install script (<code>install_opkssh_mac_or_linux.sh</code>, linked from WSU's Kamiak Quick Start Guide) and import it here; the app takes the settings out of it.
+		A <code>~/.opk/config.yml</code> copied from a Mac or Linux computer where <code>opkssh login kamiak</code> works also does.</p>
+		<pre id="opkstatus">checking…</pre>
+		<div class="actions">
+			<button class="b p" id="opkwsu">Use WSU Kamiak settings (built in)</button>
+			<button class="b" id="opkimport">Import WSU script or config.yml…</button>
+		</div>
+		<details style="margin-top:10px"><summary>Or enter the settings by hand (from WSU / CIRC)</summary>
+			<div class="grid wide" style="margin-top:8px">
+				<label class="f">Issuer <span class="hint">https://… (WSU's Okta address)</span><input type="text" id="opkissuer"></label>
+				<label class="f">Client ID<input type="text" id="opkcid"></label>
+				<label class="f">Client secret <span class="hint">only if WSU gives one</span><input type="text" id="opksecret"></label>
+				<label class="f">Scopes <span class="hint">empty = openid email profile offline_access</span><input type="text" id="opkscopes"></label>
+			</div>
+			<div class="actions"><button class="b" id="opksave">Save login settings</button></div>
+		</details>
+	</section>
+	<section class="card">
+		<h3>Settings</h3>
+		<div class="grid wide">
+			<label class="f">Cluster host<input type="text" data-cfg="host"></label>
+			<label class="f">User name <span class="hint">your WSU/cluster user name (not your computer login name)</span><input type="text" data-cfg="user"></label>
+			<label class="f">EMSphInx folder on the cluster<input type="text" data-cfg="src"></label>
+			<label class="f">Build folder on the cluster<input type="text" data-cfg="build"></label>
+			<label class="f">Results folder on the cluster <span class="hint">results, logs and namelists, one folder per job</span><input type="text" data-cfg="workdir"></label>
+			<label class="f">Scratch for uploads <span class="hint">"auto": a Kamiak scratch workspace (kept 2 weeks); or a folder; or "none" to upload to the results folder</span><input type="text" data-cfg="scratch"></label>
+			<label class="f">Modules to load<input type="text" data-cfg="modules"></label>
+			<label class="f">GPU partition<input type="text" data-cfg="gpu_partition"></label>
+			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
+			<label class="f">Download results to (this computer)<input type="text" data-cfg="download_dir"></label>
+			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>
+			<label class="f">Upload connections <span class="hint">parallel connections for large files, 1-16 (4 default; 8 is usually the most that still helps)</span><input type="number" min="1" max="16" data-cfg="upload_streams"></label>
+			<label class="f">opkssh program <span class="hint">full path to opkssh (e.g. C:\Users\you\opkssh.exe); empty = find it automatically</span><input type="text" data-cfg="opkssh_path"></label>
+		</div>
+		<div class="actions"><button class="b p" id="savecfg">Save settings</button></div>
+	</section>
+</div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const TOKEN = "__TOKEN__";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// a typical EDAX/TSL screen is ~37.9 mm wide (640 px x 59.2 um); only the plausibility of the
+// pixel size matters when the pattern center is a fraction of the screen, so scale it to the binning
+function autoDelta() {
+	const d = $("delta"), w = parseFloat($("patw").value);
+	if (d.dataset.user || !(w > 0)) return;
+	d.value = (59.2 * 640 / w).toFixed(1);
+}
+
+async function api(action, body = {}) {
+	const r = await fetch("/api/" + action, {method: "POST", headers: {"Content-Type": "application/json", "X-Token": TOKEN}, body: JSON.stringify(body)});
+	const j = await r.json();
+	if (j.error) throw new Error(j.error);
+	return j;
+}
+let toastTimer;
+function toast(msg, err = false) {
+	const t = $("toast");
+	t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block";
+	clearTimeout(toastTimer); toastTimer = setTimeout(() => t.style.display = "none", err ? 12000 : 5000);
+}
+async function guard(btn, fn) {
+	if (btn) btn.disabled = true;
+	try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; }
+}
+
+/* ---------- tabs ---------- */
+let current = "job";
+document.querySelectorAll("nav button[data-tab]").forEach((b) => b.onclick = () => show(b.dataset.tab));
+function show(tab) {
+	current = tab;
+	document.querySelectorAll("nav button[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+	["job", "jobs", "maint", "conn"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== tab));
+	if (tab === "jobs") refreshJobs();
+}
+
+/* ---------- connection ---------- */
+let connected = false;
+async function checkConn(quiet = false) {
+	$("conntext").textContent = "checking…";
+	try {
+		const s = await api("status");
+		connected = s.connected;
+		$("conndot").className = "dot " + (s.connected ? "ok" : "bad");
+		$("conntext").textContent = s.connected ? ((s.user ? s.user + "@" : "") + s.host) : "not connected";
+		const lines = s.connected
+			? [`Connected to ${s.host} as ${s.user}.`, `EMSphInx: ${s.commit ? s.commit : "not found in " + cfg.src + " (use Install & update)"}`,
+			   `Built: ${s.built === "1" ? "yes" : "no (use Install & update → Build)"}`, `Slurm: ${s.slurm === "1" ? "yes" : "not found"}`]
+			: ["Not connected.", s.error || ""];
+		$("connout").textContent = lines.join("\n");
+		$("maintinfo").innerHTML = s.connected
+			? `Version on the cluster: <b>${esc(s.commit || "not installed")}</b> · built: <b>${s.built === "1" ? "yes" : "no"}</b>`
+			: "Not connected: log in on the Connection page.";
+		if (s.connected && !materials.length) loadMaterials(false);
+	} catch (e) { if (!quiet) toast(e.message, true); }
+}
+$("login").onclick = () => guard($("login"), async () => {
+	const r = await api("login");
+	toast(r.message);
+	if (r.task) { const t = await followTask(r.task, $("connout"), $("connout")); await checkConn(true); if (t.status === "done") toast("Connected"); }
+	else pollLogin();
+});
+$("opkinstall").onclick = () => guard($("opkinstall"), async () => {
+	const r = await api("opkssh");
+	const t = await followTask(r.task, $("connout"), $("connout"));
+	if (t.status === "done") { toast("opkssh is ready"); await loadCfg(); }
+});
+function showOpk(st) {
+	$("opkstatus").textContent = (st.message ? st.message + "\n" : "") + (st.has_provider
+		? `Ready: ${st.file} has the '${st.provider}' provider. Click Log in.`
+		: st.exists ? `${st.file} exists but has no '${st.provider}' provider yet.` : `Not set up yet (${st.file} doesn't exist).`);
+}
+async function loadOpk() { if (cfg._platform === "win32") showOpk(await api("opkconfig")); }
+$("opkimport").onclick = () => guard($("opkimport"), async () => {
+	const c = await api("choose", {kind: "file", prompt: "Choose WSU's install_opkssh script or an opkssh config.yml"});
+	if (!c.path) return;
+	const st = await api("opkconfig", {file: c.path}); showOpk(st); toast(st.message);
+});
+$("opkwsu").onclick = () => guard($("opkwsu"), async () => { const st = await api("opkconfig", {wsu: true}); showOpk(st); toast(st.message); });
+$("opksave").onclick = () => guard($("opksave"), async () => {
+	const st = await api("opkconfig", {issuer: $("opkissuer").value, client_id: $("opkcid").value, client_secret: $("opksecret").value, scopes: $("opkscopes").value});
+	showOpk(st); toast(st.message);
+});
+$("check").onclick = () => guard($("check"), () => checkConn());
+$("logout").onclick = () => guard($("logout"), async () => { await api("logout"); connected = false; checkConn(true); });
+function pollLogin() {
+	let n = 0;
+	const t = setInterval(async () => { n++; await checkConn(true); if (connected || n > 40) clearInterval(t); }, 5000);
+}
+
+/* ---------- settings ---------- */
+let cfg = {};
+async function loadCfg() {
+	cfg = await api("config");
+	$("opkinstall").classList.toggle("hidden", cfg._platform !== "win32");
+	$("opkcard").classList.toggle("hidden", cfg._platform !== "win32");
+	loadOpk().catch(() => {});
+	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
+}
+$("savecfg").onclick = () => guard($("savecfg"), async () => {
+	const set = {};
+	document.querySelectorAll("[data-cfg]").forEach((el) => set[el.dataset.cfg] = el.value);
+	cfg = await api("config", {set}); toast("Settings saved"); materials = []; checkConn();
+});
+
+/* ---------- files ---------- */
+document.querySelectorAll("[data-choose]").forEach((b) => b.onclick = () => guard(b, async () => {
+	const r = await api("choose", {kind: b.dataset.kind || "file", prompt: b.dataset.kind === "folder" ? "Choose the folder with the pattern images" : b.dataset.choose === "patfile" ? "Choose the pattern file" : "Choose the .ang or .osc scan file"});
+	if (r.path) { $(b.dataset.choose).value = r.path; inspect(); }
+}));
+["patfile", "angfile"].forEach((id) => $(id).addEventListener("change", inspect));
+async function inspect() {
+	const patfile = $("patfile").value.trim(), angfile = $("angfile").value.trim();
+	if (!patfile && !angfile) return;
+	try {
+		const r = await api("inspect", {patfile, angfile});
+		const info = [];
+		hexGrid = null;
+		const mark = (...ids) => ids.forEach((id) => { $(id).classList.add("fromfile"); $(id).title = "read from your file"; });
+		["patw", "path", "pcx", "pcy", "pcz", "thetac", "cols", "rows", "xstep", "ystep"].forEach((id) => { $(id).classList.remove("fromfile"); $(id).title = ""; });
+		if (r.angfile) $("angfile").value = r.angfile;
+		if (r.patfile) $("patfile").value = r.patfile;
+		if (r.converted) info.push(`Scan file: ${esc(r.converted)}`);
+		if (r.pattern) {
+			const p = r.pattern;
+			if (p.width) { $("patw").value = p.width; $("path").value = p.height; mark("patw", "path"); autoDelta(); }
+			if (p.images) info.push(`Pattern images: <b>${p.count.toLocaleString()}</b> files named x ${p.xrange[0]}–${p.xrange[1]}, y ${p.yrange[0]}–${p.yrange[1]}. They are packed into one file for the upload and turned into a .up1 on the cluster.`);
+			else info.push(`Patterns: <b>${esc(p.format)}</b>` + (p.width ? `, <b>${p.width} × ${p.height}</b> px, <b>${p.count.toLocaleString()}</b> patterns` : " (enter the pattern size below)") + `, ${(p.bytes / 1e6).toFixed(1)} MB`);
+			$("patdset-wrap").classList.toggle("hidden", !["h5", "hdf", "hdf5", "oh5"].includes(p.format));
+			if (!$("name").value) { const base = $("patfile").value.trim().replace(/[\\/]+$/, "").split(/[\\/]/).pop(); $("name").value = p.images ? base : base.replace(/\.[^.]+$/, ""); }
+		}
+		if (r.ang) {
+			const a = r.ang;
+			if (a.xstar !== undefined) { $("pcx").value = a.xstar; $("pcy").value = a.ystar; $("pcz").value = a.zstar; $("vendor").value = "EDAX"; mark("pcx", "pcy", "pcz"); }
+			if (a.thetac !== undefined) { $("thetac").value = a.thetac; mark("thetac"); }
+			hexGrid = (a.grid === "HexGrid" && a.cols && a.cols_even) ? [a.cols, a.cols_even] : null;
+			if (a.cols) { $("cols").value = hexGrid ? Math.min(...hexGrid) : a.cols; $("rows").value = a.rows; $("xstep").value = a.xstep; $("ystep").value = a.ystep ?? a.xstep; mark("cols", "rows", "xstep", "ystep"); }
+			if (hexGrid) {
+				info.push(`Scan: <b>hexagonal grid</b>, rows of <b>${hexGrid[0]}</b> and <b>${hexGrid[1]}</b> points, <b>${a.rows}</b> rows, step <b>${a.xstep}</b> µm (row spacing ${a.ystep} µm)`);
+				info.push(`Indexed as a square grid of <b>${Math.min(...hexGrid)} × ${a.rows}</b>: the pattern file holds this many patterns per row (the extra point at the end of every other row has no pattern).`);
+			} else {
+				info.push(`Scan: <b>${a.cols ?? "?"} × ${a.rows ?? "?"}</b> points, step <b>${a.xstep ?? "?"}</b> µm` + (a.grid && a.grid !== "SqrGrid" ? ` · <b style="color:var(--bad)">${esc(a.grid)} grid is not supported</b>` : ""));
+			}
+			const g = [`pattern center from the .ang: x* ${a.xstar ?? "?"}, y* ${a.ystar ?? "?"}, z* ${a.zstar ?? "?"}`];
+			g.push(a.thetac !== undefined ? `camera tilt ${a.thetac}° from the .ang` : "camera tilt not in the .ang: <b>check it</b> (10° is a common EDAX value)");
+			if (a.sampletilt !== undefined) g.push(`sample tilt ${a.sampletilt}° (must match the master pattern, usually 70°)`);
+			$("geominfo").innerHTML = g.join(" · ");
+			const need = (hexGrid ? Math.min(...hexGrid) : a.cols) * a.rows;  // EDAX stores hex scans as rows of the shorter length
+			if (r.pattern && r.pattern.count && a.cols && r.pattern.count < need) info.push(r.pattern.images
+				? `<b>${(need - r.pattern.count).toLocaleString()}</b> scan points have no image: they are indexed as blank patterns`
+				: `<b style="color:var(--bad)">the pattern file has fewer patterns than scan points</b>`);
+		}
+		if (!r.ang) $("geominfo").innerHTML = "<b>No .ang or .osc found next to the patterns</b>: choose it above to fill in the pattern center and scan size.";
+		else $("geominfo").innerHTML = "Highlighted boxes were read from your files. " + $("geominfo").innerHTML;
+		$("fileinfo").innerHTML = info.join("<br>");
+		loadIpf();
+	} catch (e) { toast(e.message, true); }
+}
+
+/* ---------- materials ---------- */
+let materials = [], selected = new Set();
+let hexGrid = null;  // [NCOLS_ODD, NCOLS_EVEN] of a hex grid scan
+async function loadMaterials(refresh) {
+	try {
+		const r = await api("materials", {refresh});
+		materials = r.list || []; renderMaterials();
+	} catch (e) { $("matlist").innerHTML = `<div class="info" style="padding:10px">${esc(e.message)}</div>`; }
+}
+$("matrefresh").onclick = () => guard($("matrefresh"), () => loadMaterials(true));
+$("matsearch").addEventListener("input", renderMaterials);
+function renderMaterials() {
+	const words = $("matsearch").value.toLowerCase().split(/\s+/).filter(Boolean);
+	const hits = materials.filter((m) => words.every((w) => m.label.toLowerCase().includes(w))).slice(0, 300);
+	$("matlist").innerHTML = hits.length ? hits.map((m) => `<label><input type="checkbox" value="${esc(m.file)}" ${selected.has(m.file) ? "checked" : ""}>${esc(m.label.replace(/\s*\{[^}]*\}\s*$/, ""))}<span class="kv">${esc(m.kv)}</span></label>`).join("")
+		: `<div class="info" style="padding:10px">${materials.length ? "No match." : "No database found on the cluster (Install & update)."}</div>`;
+	$("matlist").querySelectorAll("input").forEach((c) => c.onchange = () => { c.checked ? selected.add(c.value) : selected.delete(c.value); renderSelected(); });
+}
+function renderSelected() {
+	$("matsel").innerHTML = [...selected].map((f) => `<span class="pill">${esc(f.replace(/\.sht$/, ""))}</span>`).join("");
+}
+
+/* ---------- job form ---------- */
+function updateAvg() {
+	const a = $("average").value;
+	document.querySelectorAll(".avg").forEach((e) => e.classList.toggle("hidden", a === "none"));
+	document.querySelectorAll(".avg-nl").forEach((e) => e.classList.toggle("hidden", a !== "nlpar"));
+	if (a === "npar" && $("avg_radius").value === "3") $("avg_radius").value = "1";
+	if (a === "nlpar" && $("avg_radius").value === "1") $("avg_radius").value = "3";
+}
+$("average").onchange = updateAvg; updateAvg();
+const num = (id) => $(id).value === "" ? undefined : Number($(id).value);
+function form() {
+	return {
+		name: $("name").value, patfile: $("patfile").value, angfile: $("angfile").value, patdset: $("patdset").value,
+		patw: num("patw"), path: num("path"), pcx: num("pcx"), pcy: num("pcy"), pcz: num("pcz"), vendor: $("vendor").value,
+		thetac: num("thetac"), delta: num("delta"), cols: num("cols"), rows: num("rows"), xstep: num("xstep"), ystep: num("ystep"), hexgrid: hexGrid,
+		masterfiles: [...selected], bw: num("bw"), average: $("average").value, avg_radius: num("avg_radius"), nlpar_lambda: num("nlpar_lambda"),
+		roi: $("roi").value, circmask: num("circmask"), nregions: num("nregions"), refine: $("refine").checked, normed: $("normed").checked,
+		gausbckg: $("gausbckg").checked, gpus: num("gpus"), cpus_per_gpu: num("cpus_per_gpu"), mem_gb: num("mem_gb"), hours: num("hours"),
+	};
+}
+function validate(f) {
+	const miss = [];
+	if (!f.patfile) miss.push("pattern file");
+	if (!f.patw || !f.path) miss.push("pattern size");
+	if ([f.pcx, f.pcy, f.pcz].some((v) => v === undefined)) miss.push("pattern center");
+	if (!f.angfile && (!f.cols || !f.rows || !f.xstep)) miss.push("scan size (or an .ang file)");
+	if (!f.masterfiles.length) miss.push("material");
+	if (miss.length) throw new Error("Missing: " + miss.join(", "));
+	if (f.masterfiles.length > 1) {  // EMSphInx: all phases must share the accelerating voltage and sample tilt
+		const key = (m) => { const b = (m.match(/\{([^}]*)\}/) || [, ""])[1]; return [(b.match(/[\d.]+\s*kV/i) || [""])[0], (b.match(/[\d.]+\s*deg/i) || [""])[0]].join(" "); };
+		const keys = new Set(f.masterfiles.map(key));
+		if (keys.size > 1) throw new Error("Multi-phase indexing needs master patterns with the same kV and tilt: " + [...keys].join(" vs ") + ". Pick matching files for each phase.");
+	}
+}
+$("shownml").onclick = () => guard($("shownml"), async () => {
+	const f = form(); if (!f.masterfiles.length) f.masterfiles = ["(material).sht"];
+	const r = await api("nml", f);
+	$("nmlview").textContent = r.nml; $("nmlview").classList.remove("hidden");
+});
+$("testroi").onclick = () => { $("roi").value = "0, 0, 50, 50"; $("hours").value = 0.5; toast("Region set to the first 50 × 50 points and 30 min. Submit to run the test; clear the region afterwards for the full scan."); };
+$("submit").onclick = () => guard($("submit"), async () => {
+	if (!connected) throw new Error("Not connected: log in on the Connection page first.");
+	const f = form(); validate(f);
+	const more = batchList();
+	const r = more.length ? await api("submit_batch", Object.assign(f, {files: [f.patfile, ...more]})) : await api("submit", f);
+	await followTask(r.task, $("tasklog"), $("task"));
+});
+/* ---------- batch ---------- */
+const batchList = () => $("batchfiles").value.split("\n").map((l) => l.trim()).filter(Boolean);
+function addBatch(paths) {
+	const have = new Set(batchList()), main = $("patfile").value.trim();
+	const add = paths.filter((p) => p && p !== main && !have.has(p));
+	$("batchfiles").value = [...batchList(), ...add].join("\n");
+	updBatch();
+	if (!main && batchList().length) { $("patfile").value = batchList()[0]; $("batchfiles").value = batchList().slice(1).join("\n"); updBatch(); inspect(); }
+}
+function updBatch() {
+	const n = batchList().length;
+	$("batchcount").textContent = n ? `(${n} more, ${n + 1} jobs)` : "";
+	$("submit").textContent = n ? `Upload & submit ${n + 1} jobs` : "Upload & submit";
+}
+$("batchfiles").addEventListener("input", updBatch);
+$("batchadd").onclick = () => guard($("batchadd"), async () => { const r = await api("choose", {kind: "files", prompt: "Choose pattern files"}); addBatch(r.paths || []); });
+$("batchfolder").onclick = () => guard($("batchfolder"), async () => {
+	const c = await api("choose", {kind: "folder", prompt: "Choose a folder with scans"});
+	if (c.path) { const r = await api("listscans", {dir: c.path}); if (!r.paths.length) toast("No pattern files in that folder", true); addBatch(r.paths); }
+});
+$("batchclear").onclick = () => { $("batchfiles").value = ""; updBatch(); };
+
+/* ---------- preview ---------- */
+let ipf = null, pvTimer = null, pvSeq = 0;
+async function loadIpf() {
+	const angfile = $("angfile").value.trim();
+	ipf = null; $("ipfimg").removeAttribute("src"); $("ipfmark").style.display = "none";
+	if (!angfile) return schedulePreview();
+	try {
+		ipf = await api("ipfmap", {angfile});
+		showMap();
+		$("phaselegend").innerHTML = ipf.phases.map((p) => `<div><span style="display:inline-block;width:10px;height:10px;background:${p.color};margin-right:5px"></span><b>${esc(p.name)}</b> · ${esc(p.symmetry)} · ${(100 * p.fraction).toFixed(1)}%</div>`).join("");
+		$("ipfimg").style.height = Math.round(240 * ipf.height / ipf.width) + "px";
+		$("pvx").value = Math.floor(ipf.patcols / 2); $("pvy").value = Math.floor(ipf.height / 2);
+	} catch (e) { $("pvinfo").textContent = e.message; }
+	schedulePreview();
+}
+function showMap() { if (ipf) $("ipfimg").src = $("mapkind").value === "phase" ? ipf.phasemap : ipf.image; }
+$("mapkind").onchange = showMap;
+$("ipfimg").onclick = (ev) => {
+	if (!ipf) return;
+	const b = $("ipfimg").getBoundingClientRect();
+	$("pvx").value = Math.min(ipf.patcols - 1, Math.floor((ev.clientX - b.left) / b.width * ipf.width));
+	$("pvy").value = Math.min(ipf.height - 1, Math.floor((ev.clientY - b.top) / b.height * ipf.height));
+	schedulePreview(0);
+};
+function placeMark() {
+	if (!ipf) return;
+	const m = $("ipfmark"); m.style.display = "block";
+	m.style.left = ((num("pvx") + 0.5) / ipf.width * 100) + "%"; m.style.top = ((num("pvy") + 0.5) / ipf.height * 100) + "%";
+}
+function schedulePreview(delay = 350) { clearTimeout(pvTimer); pvTimer = setTimeout(runPreview, delay); }
+async function runPreview() {
+	const f = form();
+	if (!f.patfile) return;
+	const seq = ++pvSeq;
+	placeMark();
+	$("pvinfo").textContent = "updating…";
+	try {
+		const r = await api("pattern", {patfile: f.patfile, cols: f.cols, rows: f.rows, xstep: f.xstep, ystep: f.ystep, hexgrid: f.hexgrid, x: num("pvx") || 0, y: num("pvy") || 0,
+			circmask: f.circmask, gausbckg: f.gausbckg, nregions: f.nregions, average: f.average, avg_radius: f.avg_radius, nlpar_lambda: f.nlpar_lambda});
+		if (seq !== pvSeq) return;  // a newer request is on its way
+		$("rawimg").src = r.raw; $("procimg").src = r.processed;
+		$("pvinfo").textContent = `point (${num("pvx")}, ${num("pvy")}), pattern #${r.index}` + (r.note ? " · " + r.note : "");
+	} catch (e) { if (seq === pvSeq) $("pvinfo").textContent = e.message; }
+}
+["circmask", "gausbckg", "nregions", "average", "avg_radius", "nlpar_lambda", "pvx", "pvy", "cols", "rows"].forEach((id) => {
+	$(id).addEventListener("change", () => schedulePreview()); $(id).addEventListener("input", () => schedulePreview());
+});
+
+async function followTask(id, pre, box) {
+	box.style.display = "block";
+	for (;;) {
+		const t = await api("task", {id});
+		pre.textContent = t.title + "\n" + t.log.join("\n");
+		if (t.status !== "running") {
+			if (t.status === "done" && t.result && t.result.job) { toast("Submitted job " + t.result.job + ". Follow it on the Jobs page."); }
+			if (t.status === "failed") toast(t.log[t.log.length - 1] || "failed", true);
+			return t;
+		}
+		await new Promise((res) => setTimeout(res, 1000));
+	}
+}
+
+/* ---------- jobs ---------- */
+let jobs = [], openJob = null;
+async function refreshJobs() {
+	try {
+		const r = await api("jobs");
+		jobs = r.jobs; $("jobsinfo").textContent = r.error ? "Slurm status unavailable: " + r.error.split("\n")[0] : "updated " + new Date().toLocaleTimeString();
+		$("jobrows").innerHTML = jobs.length ? jobs.map((j) => `<tr>
+			<td><b>${esc(j.name)}</b><div class="muted" style="font-size:12px">${esc(j.kind)}${j.settings && j.settings.masterfiles ? " · " + esc(j.settings.masterfiles.join(", ").replace(/\.sht/g, "")) : ""}</div></td>
+			<td>${esc(j.id)}</td><td><span class="state ${esc(j.state || "")}">${esc(j.state || "unknown")}</span>${j.reason && j.state === "PENDING" ? `<div class="muted" style="font-size:11px">${esc(j.reason)}</div>` : ""}</td>
+			<td>${esc(j.elapsed || "")}</td><td>${esc(fmtStamp(j.submitted))}</td>
+			<td><button class="b" data-open="${esc(j.id)}">Open</button></td></tr>`).join("")
+			: `<tr><td colspan="6" class="muted">No jobs yet.</td></tr>`;
+		$("jobrows").querySelectorAll("[data-open]").forEach((b) => b.onclick = () => openDetail(b.dataset.open));
+	} catch (e) { $("jobsinfo").textContent = e.message; }
+}
+function fmtStamp(s) { const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/.exec(s || ""); return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : (s || ""); }
+async function openDetail(id) {
+	openJob = jobs.find((j) => j.id === id);
+	$("jobdetail").classList.remove("hidden");
+	$("jobtitle").textContent = `${openJob.name} · job ${openJob.id}`;
+	$("ipf").classList.add("hidden");
+	["jpreview", "jdownload"].forEach((b) => $(b).classList.toggle("hidden", openJob.kind !== "index"));
+	loadLog();
+	$("jobdetail").scrollIntoView({behavior: "smooth"});
+}
+async function loadLog() { try { $("joblog").textContent = (await api("log", {id: openJob.id})).log || "(empty)"; } catch (e) { $("joblog").textContent = e.message; } }
+$("jlog").onclick = () => guard($("jlog"), loadLog);
+$("jpreview").onclick = () => guard($("jpreview"), async () => { const r = await api("preview", {id: openJob.id}); const im = $("ipf"); im.onload = () => { im.style.width = Math.min(Math.max(im.naturalWidth, 480), im.parentNode.clientWidth - 40) + "px"; }; im.src = r.url + "&token=" + TOKEN; im.classList.remove("hidden"); });
+$("jdownload").onclick = () => guard($("jdownload"), async () => { const r = await api("download", {id: openJob.id}); const t = await followTask(r.task, $("joblog"), $("joblog")); if (t.status === "done") toast("Saved to " + t.result.dir); });
+$("jcancel").onclick = () => guard($("jcancel"), async () => { if (!confirm("Cancel job " + openJob.id + "?")) return; toast((await api("cancel", {id: openJob.id})).message); refreshJobs(); });
+$("jforget").onclick = () => guard($("jforget"), async () => { await api("forget", {id: openJob.id}); $("jobdetail").classList.add("hidden"); refreshJobs(); });
+$("jobsrefresh").onclick = () => guard($("jobsrefresh"), refreshJobs);
+setInterval(() => { if (current === "jobs" && !document.hidden) refreshJobs(); }, 20000);
+
+/* ---------- maintenance ---------- */
+document.querySelectorAll("[data-maint]").forEach((b) => b.onclick = () => guard(b, async () => {
+	if (!connected) throw new Error("Not connected: log in on the Connection page first.");
+	const r = await api("maint", {what: b.dataset.maint});
+	$("maintout").classList.remove("hidden");
+	$("maintout").textContent = r.job ? `Submitted job ${r.job}. Follow it on the Jobs page.` : r.message;
+	if (r.job) toast("Submitted job " + r.job);
+	checkConn(true);
+}));
+
+/* ---------- quit ---------- */
+$("quit").onclick = async () => { if (!confirm("Quit EMSphInx Remote?")) return; try { await api("quit"); } catch (e) {} document.body.innerHTML = "<main><h2>EMSphInx Remote has stopped.</h2><p class='lead'>You can close this tab.</p></main>"; };
+
+loadCfg().then(() => checkConn(true));
+document.getElementById("delta").addEventListener("input", e => { e.target.dataset.user = "1"; });
+document.getElementById("patw").addEventListener("change", autoDelta);
+</script>
+</body>
+</html>

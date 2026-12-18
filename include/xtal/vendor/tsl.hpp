@@ -449,7 +449,7 @@ namespace tsl {
 						continue;
 					}
 
-					throw std::runtime_error("unknown ang header keyword '" + token + "'");
+					continue;//newer OIM versions add header keywords: ignore the ones not needed here
 				}
 			}
 		}
@@ -482,9 +482,9 @@ namespace tsl {
 		if(!readColsOdd        ) throw std::runtime_error("missing ang header value NCOLS_ODD"      );
 		if(!readColsEven       ) throw std::runtime_error("missing ang header value NCOLS_EVEN"     );
 		if(!readRows           ) throw std::runtime_error("missing ang header value NROWS"          );
-		if(!readOperatorName   ) throw std::runtime_error("missing ang header value OPERATOR"       );
-		if(!readSampleId       ) throw std::runtime_error("missing ang header value SAMPLEID"       );
-		if(!readScanId         ) throw std::runtime_error("missing ang header value SCANID"         );
+		// if(!readOperatorName   ) throw std::runtime_error("missing ang header value OPERATOR"       ); (optional: not every OIM version writes it)
+		// if(!readSampleId       ) throw std::runtime_error("missing ang header value SAMPLEID"       ); (optional: not every OIM version writes it)
+		// if(!readScanId         ) throw std::runtime_error("missing ang header value SCANID"         ); (optional: not every OIM version writes it)
 
 		//extract first line of data without advancing stream
 		const std::streamoff start = is.tellg();//save position of data start

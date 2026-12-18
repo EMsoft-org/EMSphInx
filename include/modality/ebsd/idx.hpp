@@ -65,15 +65,18 @@ void writePng(uint8_t* im, const size_t w, const size_t h, const size_t samp, st
 #include <atomic>
 #include <vector>
 #include <functional>
+#include <iostream>
 
 #include "util/threadpool.hpp"
 #include "util/image.hpp"
 #include "xtal/orientation_map.hpp"
 #include "modality/ebsd/pattern.hpp"
+#include "modality/ebsd/hexgrid.hpp"
 #include "modality/ebsd/nml.hpp"
 #include "modality/ebsd/imprc.hpp"
 #include "modality/ebsd/detector.hpp"
 #include "idx/indexer.hpp"
+#include "gpu/indexer_gpu.hpp"
 
 namespace emsphinx {
 
@@ -85,7 +88,7 @@ namespace emsphinx {
 			//@brief     : initialize indexing
 			//@param nml : namelist to initailze with
 			//@param pIpf: location to write ipf colorsnamelist to initailze with
-			void initialize(Namelist& nml, char * pIpf);
+			void initialize(Namelist& nml, char * pIpf, std::shared_ptr<PatternFile> pats = nullptr);
 
 		public:
 
@@ -93,6 +96,9 @@ namespace emsphinx {
 		    IndexingData& operator=(IndexingData const&) = delete;
 
 		    IndexingData(Namelist& nml, char * pIpf = NULL) {initialize(nml, pIpf);}
+
+		    //@brief: index patterns that are already open (e.g. averaged in memory) instead of reading nml.patFile
+		    IndexingData(Namelist& nml, std::shared_ptr<PatternFile> pats) {initialize(nml, NULL, pats);}
 
 			std::vector< MasterSpectra<Real> >                        phases     ;//master patterns to index against
 			std::shared_ptr<PatternFile>                              pat        ;//raw patterns to index
@@ -107,14 +113,73 @@ namespace emsphinx {
 			size_t                                                    numIdx     ;//number of point to index
 			std::atomic<uint64_t>                                     idxCtr     ;//indexed pattern counter
 			size_t                                                    threadCount;//number of worker threads
+			size_t                                                    batchSize  ;//number of patterns per work item
 			std::vector< char >                                       ipfBuf     ;//ipf map
+			char *                                                    ipfPtr     ;//ipf map to write into
+
+			std::shared_ptr< gpu::EnginePool<Real> >                  gpuPool    ;//GPU engines (null for CPU indexing)
+			std::vector< std::unique_ptr< gpu::BatchIndexer<Real> > > gpuIdx     ;//1 batched GPU indexer per thread
 
 			//@brief  : save results 
 			//@param s: start time
 			//@param e: end time
 			//@param t: total time in s
 			void save(time_t& s, time_t& e, double t);
+
+			//@brief    : switch from CPU to GPU indexing (must be called before any work items are scheduled)
+			//@param opt: GPU options
+			//@note     : image processing and spherical harmonic transforms remain on the CPU worker threads,
+			//            cross correlation, peak finding, and refinement are done on the GPU(s)
+			void enableGpu(const gpu::Options& opt);
+
+			//@brief : is GPU indexing enabled
+			bool usingGpu() const {return nullptr != gpuPool.get();}
+
+		private:
+			//@brief: build the work item for the current pattern type / backend
+			void buildWorkItem();
 		};
+
+		//@brief    : save a single indexing result into orientation maps and the ipf buffer
+		//@param om : orientation maps (1 per result)
+		//@param i  : scan point index
+		//@param res: results (om.size() values)
+		//@param ipf: ipf map
+		template <typename Real>
+		void writeResult(std::vector<xtal::OrientationMap<Real> >& om, const size_t i, emsphinx::Result<Real> const * res, char * const ipf) {
+			for(size_t j = 0; j < om.size(); j++) {
+				std::copy(res[j].qu, res[j].qu+4, om[j].qu[i].data());//save orientation
+				om[j].metric[i] =               res[j].corr ;//save cross correlation
+				om[j].imQual[i] =               res[j].iq   ;//image quality
+				om[j].phase [i] = (uint_fast8_t)res[j].phase;//save phase
+			}
+			Real n[3] = {0, 0, 1}, nx[3], rgb[3];
+			std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
+			std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
+			xtal::quat::rotateVector(res[0].qu, n, nx);
+			if (-1 == res[0].phase) {
+				std::fill(rgb, rgb + 3, Real(0));
+			} else {
+				om[0].phsList[res[0].phase].pg.ipfColor(nx, rgb, h2r);
+			}
+			std::transform(rgb, rgb+3, ipf + 3 * i, [](const Real& v){return (char) std::round(v * 255);});
+		}
+
+		//@brief    : mark a scan point as failed in orientation maps and the ipf buffer
+		//@param om : orientation maps
+		//@param i  : scan point index
+		//@param ipf: ipf map
+		template <typename Real>
+		void writeFailure(std::vector<xtal::OrientationMap<Real> >& om, const size_t i, char * const ipf) {
+			for(size_t j = 0; j < om.size(); j++) {
+				om[j].qu[i].w = 1;
+				om[j].qu[i].x = om[j].qu[i].y = om[j].qu[i].z = 0;
+				om[j].metric[i] = 0;
+				om[j].imQual[i] = 0;
+				om[j].phase [i] = (uint_fast8_t)-1;
+			}
+			std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
+		}
 
 		//@brief    : templated work item for an ebsd indexing run
 		//@param om : orientation map(s) to index into [1 map for each result to save]
@@ -135,6 +200,21 @@ namespace emsphinx {
 			char const * const                                         msk,//indexing bitmask
 			std::atomic<uint64_t>&                                     ctr,//counter for indexed pattern count
 			char       * const                                         ipf //ipf map
+			);
+
+		//@brief    : templated work item for a GPU ebsd indexing run (same arguments as ebsdWorkItem + batched GPU indexers)
+		//@param gpu: batched GPU indexers (1 per thread)
+		template <typename TPix, typename Real>
+		std::function<void(size_t)> ebsdWorkItemGpu(
+			std::vector<xtal::OrientationMap<Real> >                    & om ,
+			std::shared_ptr<PatternFile>                                  pat,
+			std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >   & idx,
+			std::vector< std::unique_ptr< gpu::BatchIndexer<Real> > >   & gpu,
+			std::vector<                  std::vector< char >  >        & buf,
+			const size_t                                                  cnt,
+			char const * const                                            msk,
+			std::atomic<uint64_t>&                                        ctr,
+			char       * const                                            ipf
 			);
 
 
@@ -172,7 +252,7 @@ namespace emsphinx {
 		//@param nml : namelist to initailze with
 		//@param pIpf: location to write ipf colorsnamelist to initailze with
 		template <typename Real>
-		void IndexingData<Real>::initialize(Namelist& nml, char * pIpf) {
+		void IndexingData<Real>::initialize(Namelist& nml, char * pIpf, std::shared_ptr<PatternFile> pats) {
 			namelist = nml;
 			nml.writeFileHeader();//save meta data up front
 
@@ -193,7 +273,7 @@ namespace emsphinx {
 			}
 
 			//read patterns and sanity check number / size
-			pat = PatternFile::Read(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1]);
+			pat = pats ? pats : OpenScanPatterns(nml.patFile, nml.patName, nml.patDims[0], nml.patDims[1], nml.hexGrid, (size_t)nml.scanDims[0] * nml.scanDims[1]);//hex grid scans are read as a square grid
 			const size_t numScanPts = (size_t)nml.scanDims[0] * nml.scanDims[1];
 			if(pat->numPat() < numScanPts) throw std::runtime_error("not enough patterns for scan");
 			else if(pat->numPat() > numScanPts) {
@@ -297,17 +377,41 @@ namespace emsphinx {
 
 			//build thread work item
 			idxCtr.store(0);
-			patBufs.assign(threadCount, std::vector<char>(nml.batchSize * pat->imBytes()));
+			batchSize = nml.batchSize;
 			if(NULL == pIpf) {
 				ipfBuf.resize(nml.scanDims[0] * nml.scanDims[1] * 3);
 				pIpf = ipfBuf.data();
 			}
+			ipfPtr = pIpf;
+			buildWorkItem();
+		}
+
+		//@brief: build the work item for the current pattern type / backend
+		template <typename Real>
+		void IndexingData<Real>::buildWorkItem() {
+			patBufs.assign(threadCount, std::vector<char>(batchSize * pat->imBytes()));
+			const bool g = usingGpu();
 			switch(pat->pixelType()) {//templated lambda functions don't exist yet so we'll need to select the appropriate type here
-				case PatternFile::Bits::U8 : workItem = ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
-				case PatternFile::Bits::U16: workItem = ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
-				case PatternFile::Bits::F32: workItem = ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, nml.batchSize, idxMask.data(), std::ref(idxCtr), pIpf); break;
+				case PatternFile::Bits::U8 : workItem = g ? ebsdWorkItemGpu<uint8_t , Real>(om, pat, indexers, gpuIdx, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr) : ebsdWorkItem<uint8_t , Real>(om, pat, indexers, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr); break;
+				case PatternFile::Bits::U16: workItem = g ? ebsdWorkItemGpu<uint16_t, Real>(om, pat, indexers, gpuIdx, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr) : ebsdWorkItem<uint16_t, Real>(om, pat, indexers, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr); break;
+				case PatternFile::Bits::F32: workItem = g ? ebsdWorkItemGpu<float   , Real>(om, pat, indexers, gpuIdx, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr) : ebsdWorkItem<float   , Real>(om, pat, indexers, patBufs, batchSize, idxMask.data(), std::ref(idxCtr), ipfPtr); break;
 				case PatternFile::Bits::UNK: throw std::runtime_error("unsupported pattern pixel type");
 			}
+		}
+
+		//@brief    : switch from CPU to GPU indexing (must be called before any work items are scheduled)
+		//@param opt: GPU options
+		template <typename Real>
+		void IndexingData<Real>::enableGpu(const gpu::Options& opt) {
+			gpuPool = std::make_shared< gpu::EnginePool<Real> >(*indexers.front(), opt);
+
+			//one batched indexer per worker thread, spread over the engines
+			gpuIdx.clear();
+			for(size_t i = 0; i < threadCount; i++) gpuIdx.emplace_back(new gpu::BatchIndexer<Real>(*indexers[i], *gpuPool, i));
+
+			//the CPU batch size estimate targets ~1s of CPU work, for the GPU use a full GPU batch per work item unless the user requested a size
+			if(namelist.batchSize <= 0) batchSize = gpuPool->maxBatch();
+			buildWorkItem();
 		}
 
 		//@brief  : save results 
@@ -393,10 +497,6 @@ namespace emsphinx {
 			//@param count: maximum number of patterns to index
 			//@param id   : id of current thread
 			return [&om,pat,&idx,&buf,cnt,msk,&ctr,ipf](const size_t id){//work function
-				//choose IPF reference direction and hsl function
-				Real n[3] = {0, 0, 1}, nx[3], rgb[3];
-				std::function<void(Real const*const, Real*const)> h2r = xtal::sph2rgb<Real>;
-
 				//extract patterns and get pointer to first pattern
 				const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
 				const size_t bytes = pat->imBytes();
@@ -410,30 +510,10 @@ namespace emsphinx {
 							const bool ref = 0x02 & msk[i];//should we refine?
 							try {
 								idx[id]->indexImage((TPix*)ptr, res.data(), res.size(), ref);//index pattern
-								for(size_t j = 0; j < res.size(); j++) {
-									std::copy(res[j].qu, res[j].qu+4, om[j].qu[i].data());//save orientation
-									om[j].metric[i] =               res[j].corr ;//save cross correlation
-									om[j].imQual[i] =               res[j].iq   ;//image quality
-									om[j].phase [i] = (uint_fast8_t)res[j].phase;//save phase
-								}
-								std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
-								xtal::quat::rotateVector(res[0].qu, n, nx);
-								if (-1 == res[0].phase) {
-									std::fill(rgb, rgb + 3, Real(0));
-								} else {
-									om[0].phsList[res[0].phase].pg.ipfColor(nx, rgb, h2r);
-								}
-								std::transform(rgb, rgb+3, ipf + 3 * i, [](const Real& v){return (char) std::round(v * 255);});
+								writeResult(om, i, res.data(), ipf);
 							} catch (std::exception&) {// e) {
 								// std::cout << i << ": " << e.what() << '\n';//don't let one exception stop everything
-								for(size_t j = 0; j < res.size(); j++) {
-									om[j].qu[i].w = 1;
-									om[j].qu[i].x = om[j].qu[i].y = om[j].qu[i].z = 0;
-									om[j].metric[i] = 0;
-									om[j].imQual[i] = 0;
-									om[j].phase [i] = (uint_fast8_t)-1;
-								}
-								std::fill(ipf + 3 * i, ipf + 3 * i + 3, 0);
+								writeFailure(om, i, ipf);
 							}
 						} else if(0x02 & msk[i]) {//only refinement requested
 							try {
@@ -451,6 +531,68 @@ namespace emsphinx {
 						ctr++;//increment indexed pattern count
 					}
 					ptr += bytes;//move to next pattern
+				}
+			};
+		}
+
+		//@brief    : templated work item for a GPU ebsd indexing run
+		template <typename TPix, typename Real>
+		std::function<void(size_t)> ebsdWorkItemGpu(
+			std::vector<xtal::OrientationMap<Real> >                    & om ,
+			std::shared_ptr<PatternFile>                                  pat,
+			std::vector< std::unique_ptr< emsphinx::Indexer<Real> > >   & idx,
+			std::vector< std::unique_ptr< gpu::BatchIndexer<Real> > >   & gpu,
+			std::vector<                  std::vector< char >  >        & buf,
+			const size_t                                                  cnt,
+			char const * const                                            msk,
+			std::atomic<uint64_t>&                                        ctr,
+			char       * const                                            ipf
+			)  {
+			return [&om,pat,&idx,&gpu,&buf,cnt,msk,&ctr,ipf](const size_t id){//work function
+				//extract patterns and get pointer to first pattern
+				const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
+				const size_t bytes = pat->imBytes();
+				char const * ptr = buf[id].data();
+
+				//sort patterns into GPU indexing and (rare) refinement only
+				std::vector<TPix*>  pats;
+				std::vector<char>   ref ;
+				std::vector<size_t> pts ;
+				std::vector< emsphinx::Result<Real> > res(om.size());
+				for(const size_t i : indices) {//loop over indices to index (may not be contiguous or in order)
+					if(0x01 & msk[i]) {//reindexing requested
+						pats.push_back((TPix*)ptr);
+						ref .push_back(0x02 & msk[i] ? 1 : 0);
+						pts .push_back(i);
+					} else if(0x02 & msk[i]) {//only refinement requested (done on the CPU)
+						try {
+							res[0].phase = om[0].phase[i];
+							std::copy(om[0].qu[i].data(), om[0].qu[i].data()+4, res[0].qu);//copy original orientation
+							idx[id]->refineImage((TPix*)ptr, res[0]);//refine orientation using pattern
+							std::copy(res[0].qu, res[0].qu+4, om[0].qu[i].data());//save orientation
+							om[0].metric[i] = res[0].corr ;//save cross correlation
+							om[0].imQual[i] = res[0].iq   ;//image quality
+						} catch (std::exception&) {
+						}
+						ctr++;
+					}
+					ptr += bytes;//move to next pattern
+				}
+
+				//index the batch
+				std::vector< emsphinx::Result<Real> > all(pats.size() * om.size());
+				std::vector<char> ok;
+				try {
+					gpu[id]->indexBatch(pats, ref, all.data(), om.size(), ok);
+				} catch (std::exception& e) {
+					//a GPU failure (e.g. out of memory) is fatal for the batch, report it instead of silently producing an empty map
+					std::cerr << "\nGPU indexing error: " << e.what() << std::endl;
+					ok.assign(pats.size(), 0);
+				}
+				for(size_t k = 0; k < pats.size(); k++) {
+					if(ok[k]) writeResult(om, pts[k], all.data() + k * om.size(), ipf);
+					else      writeFailure(om, pts[k], ipf);
+					ctr++;//increment indexed pattern count
 				}
 			};
 		}
