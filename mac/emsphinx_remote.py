@@ -1196,7 +1196,9 @@ def act_submit_batch(p):
 	jobs = []
 	for f in files:
 		q = dict(p, patfile=f, angfile="", name=os.path.splitext(os.path.basename(f))[0])
-		for k in ("patw", "path", "cols", "rows", "xstep", "ystep", "hexgrid", "pcx", "pcy", "pcz"):
+		# per scan: read from its own files below. The ROI is in points of the scan shown in the form,
+		# so it doesn't carry over to scans of another size: batch scans are indexed whole
+		for k in ("patw", "path", "cols", "rows", "xstep", "ystep", "hexgrid", "pcx", "pcy", "pcz", "thetac", "roi"):
 			q.pop(k, None)
 		info = act_inspect({"patfile": f})
 		pat = info.get("pattern", {})
