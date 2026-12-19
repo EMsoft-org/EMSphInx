@@ -562,7 +562,8 @@ $("submit").onclick = () => guard($("submit"), async () => {
 	await followTask(r.task, $("tasklog"), $("task"));
 });
 /* ---------- batch ---------- */
-const batchList = () => $("batchfiles").value.split("\n").map((l) => l.trim()).filter(Boolean);
+// the scans in the batch box besides the one in the form, each once
+const batchList = () => [...new Set($("batchfiles").value.split("\n").map((l) => l.trim()).filter((l) => l && l !== $("patfile").value.trim()))];
 function addBatch(paths) {
 	const have = new Set(batchList()), main = $("patfile").value.trim();
 	const add = paths.filter((p) => p && p !== main && !have.has(p));
