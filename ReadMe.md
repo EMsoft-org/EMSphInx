@@ -44,7 +44,7 @@ This fork can run the cross correlation, peak search and refinement on NVIDIA GP
 
 > IndexEBSD --gpu scan.nml
 
-See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements.
+See [hpc/README.md](hpc/README.md) for HPC build instructions, Slurm job scripts, tuning and memory requirements. Measured GPU performance and its history: [hpc/PERFORMANCE.md](hpc/PERFORMANCE.md).
 
 To submit and download jobs from a Mac without the terminal, see [mac/README.md](mac/README.md) (the EMSphInx Remote app).
 

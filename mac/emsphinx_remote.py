@@ -68,7 +68,8 @@ DEFAULTS = {
 	"download_dir": "~/Downloads/EMSphInx",
 	"opk_provider": "kamiak",               # opkssh provider alias ("opkssh login kamiak"), empty to log in with plain ssh
 	"opkssh_path": "",                      # full path of the opkssh program, empty = search for it
-	"upload_streams": "4",                  # parallel ssh connections for large uploads (1 = one stream)
+	"upload_streams": "4",
+	"precision": "double",                  # default for new jobs: "double", or "mixed" (fast mode, --gpu-float)                  # parallel ssh connections for large uploads (1 = one stream)
 }
 
 
@@ -1429,6 +1430,9 @@ def prepare_submit(p):
 		if run_remote("grep -q EMSPHINX_MODULES %s && echo ok || echo old" % rpath(script)).strip() != "ok":
 			raise RemoteError("EMSphInx on the cluster is out of date (its job script doesn't load the right modules). "
 							  "Open Install & update, click Get latest version, then submit again; nothing was uploaded.")
+		if p.get("gpufloat") and run_remote("grep -aq -- --gpu-float %s && echo ok || echo old" % rpath(abs_remote(CONFIG["build"]) + "/IndexEBSD")).strip() != "ok":
+			raise RemoteError("Fast mode needs the latest EMSphInx on the cluster. Open Install & update, click "
+							  "Update & build, wait for the build job to finish, then submit again; nothing was uploaded.")
 		if mem_note:
 			log(mem_note)
 		log("creating " + rdir)
@@ -1452,12 +1456,12 @@ def prepare_submit(p):
 		log("wrote " + nml_name)
 		args = "%s --gres=gpu:%d --cpus-per-task=%d --mem=%dG --time=%s --job-name=%s --chdir=%s --output=%s %s %s" % (
 			slurm_common(CONFIG["gpu_partition"]), gpus, cpus, mem, slurm_time(hours), shlex.quote("emsphinx-" + name),
-			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name))
+			rpath(rdir), rpath(rdir + "/" + name + "-%j.log"), rpath(CONFIG["src"] + "/hpc/kamiak.slurm"), shlex.quote(nml_name) + (" --gpu-float" if p.get("gpufloat") else ""))
 		jid = sbatch(args, {"EMSPHINX_EXE": exe_env, "EMSPHINX_MODULES": CONFIG["modules"], "EMSPHINX_SRC": abs_remote(CONFIG["src"])})
 		log("submitted job " + jid)
 		job = {"id": jid, "kind": "index", "name": name, "dir": rdir, "inputs": idir, "log": rdir + "/" + name + "-" + jid + ".log",
 			   "submitted": stamp, "host": CONFIG["host"], "outputs": [name + "_sphinx.ang", name + "_ipf.png", name + "_qual.png", name + "_sphinx.h5"],
-			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus")}}
+			   "settings": {k: p.get(k) for k in ("masterfiles", "bw", "refine", "normed", "average", "avg_radius", "nlpar_lambda", "roi", "gpus", "gpufloat")}}
 		with JOBS_LOCK:
 			JOBS.insert(0, job)
 		save_jobs()
@@ -1491,8 +1495,12 @@ def act_maint(p):
 		if what == "pull":
 			return {"message": out.strip()[-2000:]}
 	if what in ("build", "update_build"):
-		# on the GPU partition: Kamiak's CUDA modules only load on the GPU nodes
-		args = "%s --gres=gpu:1 --chdir=%s --output=%s %s" % (slurm_common(CONFIG["gpu_partition"]), rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
+		# on the GPU partition: Kamiak's CUDA modules only load on the GPU nodes.
+		# An update only recompiles what changed: ask for 5 minutes, which starts much sooner in a busy queue.
+		# The first build also compiles FFTW and everything else: keep the script's 45 minutes for that.
+		built = run_remote("test -x %s/IndexEBSD && echo yes || echo no" % rpath(CONFIG["build"]), check=False).strip() == "yes"
+		args = "%s --gres=gpu:1%s --chdir=%s --output=%s %s" % (slurm_common(CONFIG["gpu_partition"]), " --time=00:05:00" if built else "",
+			rpath(logdir), rpath(logdir + "/build-%j.log"), rpath(src + "/hpc/build.slurm"))
 		jid = sbatch(args, env)
 		job = {"id": jid, "kind": "build", "name": "build" + (" + update" if what == "update_build" else ""), "dir": logdir,
 			   "log": logdir + "/build-" + jid + ".log", "submitted": datetime.datetime.now().strftime("%Y%m%d-%H%M%S"), "host": CONFIG["host"], "outputs": []}

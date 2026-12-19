@@ -320,6 +320,7 @@ try {
 	const double total = t.poll();
 	time_t tmEnd = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 	std::cout << '\n' << total << "s to index (" << double(idxData.numIdx) / total << " pat/s)\n";
+	if(idxData.usingGpu()) emsphinx::gpu::StageTimes::get().print(std::cout, total, idxData.threadCount, idxData.gpuPool->size());
 
 	////////////////////////////////////////////////////////////////////////
 	//                            Save Outputs                            //

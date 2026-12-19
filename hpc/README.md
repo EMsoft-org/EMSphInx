@@ -201,6 +201,64 @@ for inspection.
 crystal symmetry and works with any two `.ang`, `.ctf` or EMSphInx `.h5` maps of the same scan, for
 example to compare EMSphInx with OIM's own indexing.
 
+## Performance testing
+
+Measured speed over time, the current time breakdown and the next tuning candidates are in [PERFORMANCE.md](PERFORMANCE.md).
+
+Every GPU job log ends with a time breakdown after the `pat/s` line: time spent reading patterns, preparing
+them on the CPU (image processing, back projection, spherical harmonic transform), waiting for a GPU, in the
+GPU cross correlation and in refinement, how busy the GPU and the CPU threads were, and whether the job was
+**CPU bound** or **GPU bound**.
+
+`hpc/perftest.slurm` measures this for several settings on one of your own scans (any namelist the app wrote,
+e.g. `~/emsphinx-scans/myscan/myscan.nml`; your files are not changed):
+
+```bash
+sbatch ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/myscan/myscan.nml
+sbatch --export=ALL,BWS="120 150 180",THREADS="20 40" ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/myscan/myscan.nml
+```
+
+It indexes the first rows of the scan (about `PATTERNS`=20000 patterns) for every combination of `BWS`
+(default `128 158`), `MODES` (`double float`), `THREADS` (`20 40`) and `STREAMS` (GPU work queues, `2`),
+with averaging off unless `AVERAGE=1`, and prints a table at the end of `emsphinx-perf-<jobid>.out`
+(also saved as `perftest.csv` in a `perftest-<jobid>` folder next to the namelist):
+
+```
+  bw mode     thr str     pat/s  CPU prep  wait GPU  GPU corr  GPU refn  GPU on  CPU on  limited by
+ 158 double    20   2      ....     ....%     ....%     ....%     ....%    ...%    ...%  GPU bound
+```
+
+CPU bound means more threads (or moving the CPU preparation to the GPU) would make it faster; GPU bound
+means fast mode and GPU-side changes would. A bandwidth above what the master pattern file holds shows
+as FAILED with the reason.
+
+### GPU profile: where the GPU time goes
+
+With `PROFILE=only` the script indexes one setting under NVIDIA Nsight Systems (`nsys`, part of the
+CUDA toolkit) and prints the GPU time of each step of the pipeline. `PROFILE=1` adds this profile after
+the normal table. A few thousand patterns are enough:
+
+```bash
+sbatch --export=ALL,PROFILE=only,BWS=127,MODES=float,THREADS=20,PATTERNS=5000 ~/EMSphInx/hpc/perftest.slurm ~/emsphinx-scans/myscan/myscan.nml
+```
+
+```
+GPU time by step (summed over the GPU's work queues; 5265 patterns, 10530 correlations = patterns x phases)
+  step                           total ms   share   us / corr.   launches
+  build pattern tables (GN)      ...
+  GEMM (cuBLAS)                  ...
+  scatter into spectrum          ...
+  FFT (cuFFT)                    ...
+  peak search                    ...
+  memset (zeroing spectra)       ...
+  correlation total              ...
+Top kernels:
+  ...
+```
+
+The `.nsys-rep` file in the `perftest-<jobid>` folder opens in the Nsight Systems GUI for the full timeline.
+If the job says nsys was not found, load Kamiak's Nsight Systems module (if it has one) with `EMSPHINX_MODULES`.
+
 ## Running
 
 ```

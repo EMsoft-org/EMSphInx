@@ -207,6 +207,11 @@
 			<label class="f">Memory (GB)<input type="number" id="mem_gb" value="64" min="8"></label>
 			<label class="f">Time limit (hours)<input type="number" id="hours" value="4" min="0.25" step="0.25"></label>
 		</div>
+		<div class="grid" style="margin-top:10px">
+			<label class="f">Precision <span class="hint">default: Connection tab</span>
+				<select id="precision"><option value="double">Double (reference)</option><option value="mixed">Fast mode (mixed)</option></select></label>
+		</div>
+		<div class="info" id="precinfo"></div>
 		<div class="actions">
 			<button class="b p" id="submit">Upload &amp; submit</button>
 			<button class="b" id="shownml">Show namelist</button>
@@ -304,6 +309,8 @@
 			<label class="f">Slurm account <span class="hint">only if your cluster needs one</span><input type="text" data-cfg="account"></label>
 			<label class="f">Download results to (this computer)<input type="text" data-cfg="download_dir"></label>
 			<label class="f">opkssh provider <span class="hint">"kamiak" for WSU; empty for plain ssh login</span><input type="text" data-cfg="opk_provider"></label>
+			<label class="f">Default precision for new jobs <span class="hint">fast mode: cross correlation in single precision on the GPU, refinement in double</span>
+				<select data-cfg="precision"><option value="double">Double precision (reference)</option><option value="mixed">Fast mode: mixed precision</option></select></label>
 			<label class="f">Upload connections <span class="hint">parallel connections for large files, 1-16 (4 default; 8 is usually the most that still helps)</span><input type="number" min="1" max="16" data-cfg="upload_streams"></label>
 			<label class="f">opkssh program <span class="hint">full path to opkssh (e.g. C:\Users\you\opkssh.exe); empty = find it automatically</span><input type="text" data-cfg="opkssh_path"></label>
 		</div>
@@ -417,7 +424,14 @@ async function loadCfg() {
 	$("opkcard").classList.toggle("hidden", cfg._platform !== "win32");
 	loadOpk().catch(() => {});
 	document.querySelectorAll("[data-cfg]").forEach((el) => el.value = cfg[el.dataset.cfg] ?? "");
+	$("precision").value = cfg.precision === "mixed" ? "mixed" : "double"; updPrec();
 }
+function updPrec() {
+	$("precinfo").innerHTML = $("precision").value === "mixed"
+		? "<b>Fast mode</b>: the cross-correlation grid (cuBLAS GEMM, FFT, peak search) runs in single precision, about 2&times; faster; spectra and orientation refinement stay in double precision. Orientations agree with double precision to about 0.001&deg;."
+		: "<b>Double precision</b>: everything in double precision, as in the original EMSphInx. Choose Fast mode for about 2&times; faster indexing.";
+}
+$("precision").onchange = updPrec;
 $("savecfg").onclick = () => guard($("savecfg"), async () => {
 	const set = {};
 	document.querySelectorAll("[data-cfg]").forEach((el) => set[el.dataset.cfg] = el.value);
@@ -517,7 +531,7 @@ function form() {
 		thetac: num("thetac"), delta: num("delta"), cols: num("cols"), rows: num("rows"), xstep: num("xstep"), ystep: num("ystep"), hexgrid: hexGrid,
 		masterfiles: [...selected], bw: num("bw"), average: $("average").value, avg_radius: num("avg_radius"), nlpar_lambda: num("nlpar_lambda"),
 		roi: $("roi").value, circmask: num("circmask"), nregions: num("nregions"), refine: $("refine").checked, normed: $("normed").checked,
-		gausbckg: $("gausbckg").checked, gpus: num("gpus"), cpus_per_gpu: num("cpus_per_gpu"), mem_gb: num("mem_gb"), hours: num("hours"),
+		gausbckg: $("gausbckg").checked, gpus: num("gpus"), gpufloat: $("precision").value === "mixed", cpus_per_gpu: num("cpus_per_gpu"), mem_gb: num("mem_gb"), hours: num("hours"),
 	};
 }
 function validate(f) {
@@ -638,7 +652,7 @@ async function refreshJobs() {
 		const r = await api("jobs");
 		jobs = r.jobs; $("jobsinfo").textContent = r.error ? "Slurm status unavailable: " + r.error.split("\n")[0] : "updated " + new Date().toLocaleTimeString();
 		$("jobrows").innerHTML = jobs.length ? jobs.map((j) => `<tr>
-			<td><b>${esc(j.name)}</b><div class="muted" style="font-size:12px">${esc(j.kind)}${j.settings && j.settings.masterfiles ? " · " + esc(j.settings.masterfiles.join(", ").replace(/\.sht/g, "")) : ""}</div></td>
+			<td><b>${esc(j.name)}</b><div class="muted" style="font-size:12px">${esc(j.kind)}${j.settings && j.settings.masterfiles ? " · " + esc(j.settings.masterfiles.join(", ").replace(/\.sht/g, "")) : ""}${j.settings && j.settings.gpufloat ? " · fast mode" : ""}</div></td>
 			<td>${esc(j.id)}</td><td><span class="state ${esc(j.state || "")}">${esc(j.state || "unknown")}</span>${j.reason && j.state === "PENDING" ? `<div class="muted" style="font-size:11px">${esc(j.reason)}</div>` : ""}</td>
 			<td>${esc(j.elapsed || "")}</td><td>${esc(fmtStamp(j.submitted))}</td>
 			<td><button class="b" data-open="${esc(j.id)}">Open</button></td></tr>`).join("")

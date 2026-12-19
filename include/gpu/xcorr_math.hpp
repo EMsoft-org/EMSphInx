@@ -77,6 +77,43 @@ namespace emsphinx {
 			//                  Correlation grid construction                     //
 			////////////////////////////////////////////////////////////////////////
 
+			//@brief: layout of the GEMMs that skip systemic zeros of the reference harmonics
+			//@note : \hat{f}^j_m == 0 unless m % nf == 0 (rotational symmetry about z), and with a mirror also unless
+			//        (m + j) % 2 == 0. The CPU Correlator never computes the columns m % nf != 0 (they stay zero) and
+			//        skips the zero terms of the dot products, so the GEMMs are restricted the same way:
+			//          rows   : only m = multiples of nf
+			//          sums   : with a mirror only j with the parity of m, so the rows are split into parity groups q = m % 2
+			//                   (one group when nf is even: every row is even), each GEMM running over j = q, q + 2, ...
+			//        Without a mirror there is a single group summing over all j. The skipped terms are exact zeros, so
+			//        the grid is unchanged up to the order of summation.
+			struct Compact {
+				size_t bw ;//bandwidth
+				size_t nf ;//rotational symmetry (>= 1)
+				bool   mir;//mirror plane in the reference
+
+				EM_HD Compact(const size_t b, const size_t n, const bool m) : bw(b), nf(n > 0 ? n : 1), mir(m) {}
+
+				//@brief: number of parity groups (1 or 2; a group can be empty)
+				EM_HD size_t groups() const {return mir ? 2 : 1;}
+
+				//@brief: first row and row step of group q
+				EM_HD size_t mFirst(const size_t q) const {return !mir ? 0 : (0 == q ? 0 : (nf % 2 == 1 ? nf : bw));}//no odd multiples of an even nf
+				EM_HD size_t mStep (                ) const {return (mir && nf % 2 == 1) ? 2 * nf : nf;}
+
+				//@brief: rows (m values) of group q
+				EM_HD size_t rows(const size_t q) const {const size_t f = mFirst(q); return f >= bw ? 0 : (bw - 1 - f) / mStep() + 1;}
+
+				//@brief: m of row i of group q
+				EM_HD size_t mOf(const size_t q, const size_t i) const {return mFirst(q) + i * mStep();}
+
+				//@brief: number of j values summed in group q, and the j of compact index t
+				EM_HD size_t cols(const size_t q) const {return mir ? (q < bw ? (bw - q + 1) / 2 : 0) : bw;}
+				EM_HD size_t jOf (const size_t q, const size_t t) const {return mir ? q + 2 * t : t;}
+
+				//@brief: first compact index t of group q with j >= k (terms with j < k are systemic zeros of the wigner d)
+				EM_HD size_t tStart(const size_t q, const size_t k) const {return mir ? (k > q ? (k - q + 1) / 2 : 0) : k;}
+			};
+
 			//@brief    : value of the per phase lookup table FM[k][m][j] = \hat{f}^j_m * d^j_{k,m}(pi/2) (zero for j < max(k,m))
 			//@param flm: harmonics of reference function (\hat{f}^j_m at m * bw + j)
 			//@param wig: d^j_{k,m}(pi/2) table from wigner::dTable(bw, wig, true) (d^j_{k,m} at m * bw * bw + k * bw + j)
@@ -141,6 +178,33 @@ namespace emsphinx {
 				}
 			}
 
+			//@brief     : scatter a pair of dot products into one column (fixed m) of the fourier transform of the cross correlation
+			//@param col : the column m of a pattern's spectrum, slP * slP complex values ([k][n] with n fastest), the layout
+			//             in which the GPU runs the 2D (k, n) inverse FFTs before the columns are spread into [k][n][m]
+			//@note      : writes the same values to the same (k, n) as scatterFxc does for column m (fxc[(k * slP + n) * bwP + m])
+			template <typename Real>
+			EM_HD void scatterCol(Cplx<Real> * col, const size_t slP, const size_t k, const size_t n, const size_t m, const Cplx<Real> v, const Cplx<Real> vncU) {
+				const bool flip = ((k + m) % 2) != 0;
+				const Cplx<Real> vnc = flip ? Cplx<Real>{-vncU.x, -vncU.y} : vncU;
+				const Cplx<Real> vN  {-v  .x, -v  .y};
+				const Cplx<Real> vncN{-vnc.x, -vnc.y};
+				const bool posK  = k > 0;
+				const bool posN  = n > 0;
+				const bool match = 0 == (m + n) % 2;
+				const size_t kN = posK ? slP - k : 0;//index of slice -k
+				const size_t nN = posN ? slP - n : 0;//index of row   -n
+				if(posK && posN) {
+					col[k  * slP + n ] = v  ;
+					col[kN * slP + nN] = vnc;
+					col[kN * slP + n ] = match ? v   : vN  ;
+					col[k  * slP + nN] = match ? vnc : vncN;
+				} else {
+					col[k * slP + n] = v;
+					if     (posK) col[kN * slP + n ] = match ? v   : vN  ;
+					else if(posN) col[k  * slP + nN] = match ? vnc : vncN;
+				}
+			}
+
 			////////////////////////////////////////////////////////////////////////
 			//                         Peak extraction                            //
 			////////////////////////////////////////////////////////////////////////
@@ -182,6 +246,37 @@ namespace emsphinx {
 				}
 			}
 
+			//@brief: one period of the cross correlation grid along its fastest axis (m)
+			//@note : only orders m that are multiples of the rotational symmetry nf are non zero in the spectrum, so with
+			//        g = gcd(nf, slP) every non zero order (and its hermitian partner slP - m) is a multiple of g and the real
+			//        grid repeats every L = slP / g points along m. One period is the real FFT of length L of the orders
+			//        f = m / g, f in [0, L / 2]. The grid is stored as [k < bwP][n][t < L]; indices handed out (peak location,
+			//        neighborhood) stay full grid indices [k][n][t < slP] with t < L for the location.
+			struct Period {
+				size_t slP, bwP;//full grid side, slices stored (slP / 2 + 1)
+				size_t g      ;//gcd(nf, slP)
+				size_t L      ;//period along m
+				size_t LP     ;//orders of the period's real FFT (L / 2 + 1)
+
+				EM_HD Period(const size_t side, const size_t nf) : slP(side), bwP(side / 2 + 1) {
+					size_t a = nf > 0 ? nf : 1, b = side;
+					while(b) {const size_t r = a % b; a = b; b = r;}
+					g  = a;
+					L  = side / g;
+					LP = L / 2 + 1;
+				}
+
+				EM_HD size_t rows   () const {return bwP * slP;}    //rows (k, n) of the real transforms
+				EM_HD size_t len    () const {return rows() * L;}   //values in one period's grid
+				EM_HD size_t fullLen() const {return rows() * slP;} //values in the full grid
+
+				//@brief : full grid index of a period grid index
+				EM_HD size_t full(const size_t i) const {return (i / L) * slP + i % L;}
+
+				//@brief : period grid index holding the value of a full grid index
+				EM_HD size_t reduced(const size_t i) const {return (i / slP) * L + (i % slP) % L;}
+			};
+
 			//@brief   : comparison for arg max reductions that reproduces 'first strictly greater' semantics of a serial scan
 			//@param v : candidate value
 			//@param i : candidate index
@@ -208,6 +303,7 @@ namespace emsphinx {
 				Real const * pE    ;//e_km   table (bw * bw    ) from wigner::dTablePreBuild
 				Real const * pW    ;//w_jkm  table (bw * bw * bw) from wigner::dTablePreBuild
 				Real const * pB    ;//b_jkm  table (bw * bw * bw) from wigner::dTablePreBuild
+				bool         sym   ;//pW / pB are in the symmetric layout of symWigTable instead of the layout of dTablePreBuild
 
 				//@brief   : initialize context for a value of cos(beta)
 				//@param t : cos(beta)
@@ -237,10 +333,31 @@ namespace emsphinx {
 				return w * ( (type0 ? u_jkm_0<Real>(j, k, m, t) : u_jkm_2<Real>(j, k, m, t)) * Real(2*j-1) );
 			}
 
+			//@brief    : copy a w_jkm or b_jkm table from the layout of wigner::dTablePreBuild (src[k][m][j], k >= m) to
+			//            the symmetric layout dst[j][a][b] = src[max(a,b)][min(a,b)][j]
+			//@param bw : bandwidth
+			//@param src: table from dTablePreBuild (bw^3)
+			//@param dst: symmetric table (bw^3)
+			//@note     : on the GPU, neighboring threads of the refinement handle neighboring orders b at the same degree j,
+			//            so in this layout their table reads are contiguous (one memory transaction per warp instead of one per thread)
+			template <typename Real>
+			void symWigTable(const size_t bw, Real const * src, Real * dst) {
+				for(size_t j = 0; j < bw; j++) {
+					for(size_t a = 0; a < bw; a++) {
+						for(size_t b = 0; b < bw; b++) {
+							const size_t k = a >= b ? a : b;
+							const size_t m = a >= b ? b : a;
+							dst[(j * bw + a) * bw + b] = src[(k * bw + m) * bw + j];
+						}
+					}
+				}
+			}
+
 			//@brief: sequential generator of table[a][b][j] (for beta and pi - beta) as written by wigner::dTablePre, j = max(a,b), max(a,b)+1, ...
 			template <typename Real>
 			struct WigSeq {
 				int  k, m;//recursion orders (k >= m)
+				int  a, b;//orders as passed to init (for the symmetric table layout)
 				int  j   ;//current degree
 				Real sgn ;//sign to apply to recursion values
 				Real d1, d2  ;//d^{j}_{k,m}, d^{j-1}_{k,m} for beta
@@ -253,6 +370,8 @@ namespace emsphinx {
 				EM_HD void init(const int a, const int b, const WigCtx<Real>& c) {
 					k = a >= b ? a : b;
 					m = a >= b ? b : a;
+					this->a = a;
+					this->b = b;
 					j = k;
 					//dTablePre writes table[k][m] = d * sign and table[m][k] = d * signN with sign/signN swapped for negative beta
 					const Real sKM = 1;
@@ -278,7 +397,7 @@ namespace emsphinx {
 						v  = d1  * a_km<Real>( c.type0, k, m, c.t0);
 						vN = d1N * a_km<Real>(!c.type0, k, m, c.tN);
 					} else {
-						const size_t idx = (size_t)k * c.bw * c.bw + (size_t)m * c.bw + jn;
+						const size_t idx = c.sym ? ((size_t)jn * c.bw + a) * c.bw + b : (size_t)k * c.bw * c.bw + (size_t)m * c.bw + jn;
 						const Real w = c.pW[idx];
 						const Real b = c.pB[idx];
 						v  = a_jkm_pre<Real>( c.type0, w, jn, k, m, c.t0) * d1  - b * d2 ;
@@ -312,7 +431,8 @@ namespace emsphinx {
 				bool der         ;//compute derivatives
 
 				//@brief    : build context for a rotation (beta handling identical to Correlator::derivatives)
-				EM_HD void init(Real const * eu, const int b, const int fNf, const bool fMr, const bool d, Real const * pE, Real const * pW, Real const * pB) {
+				//@param sym: pW / pB are in the layout of symWigTable
+				EM_HD void init(Real const * eu, const int b, const int fNf, const bool fMr, const bool d, Real const * pE, Real const * pW, Real const * pB, const bool sym = false) {
 					const Real pi  = Consts<Real>::pi();
 					const Real pi2 = pi * 2;
 					Real beta = std::fmod(eu[1], pi2);
@@ -332,10 +452,21 @@ namespace emsphinx {
 					wig.pE = pE;
 					wig.pW = pW;
 					wig.pB = pB;
+					wig.sym = sym;
 				}
 
 				//@brief : number of (m,n) pairs to accumulate
 				EM_HD int numPairs() const {return ((bw + nf - 1) / nf) * bw;}
+
+				//@brief  : first degree j of a pair's sum (bw if the pair has no terms)
+				//@param q: pair index in [0, numPairs())
+				EM_HD int pairStart(const int q) const {
+					const int m = (q / bw) * nf;
+					const int n =  q % bw;
+					int start = m > n ? m : n;
+					if(mir && (start + m) % 2 != 0) ++start;
+					return start < bw ? start : bw;
+				}
 			};
 
 			//@brief    : accumulate the contributions of a single (m,n) order pair to the cross correlation (and derivatives)
@@ -344,9 +475,12 @@ namespace emsphinx {
 			//@param flm: harmonics of first  function (\hat{f}^j_m at m * bw + j)
 			//@param gln: harmonics of second function (\hat{g}^j_n at n * bw + j)
 			//@param wrk: accumulator {correlation, jacobian (3), hessian (00, 11, 22, 01, 12, 20)}
+			//@param jA : degree to align the loop over j to, or -1 (the GPU passes the smallest start of the warp so that all
+			//            threads of a warp are at the same j and read neighboring table entries; threads skip degrees before
+			//            their own start, so every thread does exactly the same arithmetic as with jA = -1)
 			//@note     : mathematically identical to the body of the m/n loops in Correlator::derivatives
 			template <typename Real>
-			EM_HD void accumulatePair(const EvalCtx<Real>& c, const int q, Cplx<Real> const * flm, Cplx<Real> const * gln, Real wrk[10]) {
+			EM_HD void accumulatePair(const EvalCtx<Real>& c, const int q, Cplx<Real> const * flm, Cplx<Real> const * gln, Real wrk[10], const int jA = -1) {
 				const int m = (q / c.bw) * c.nf;
 				const int n =  q % c.bw;
 				const int bw = c.bw;
@@ -365,6 +499,11 @@ namespace emsphinx {
 				if(c.mir && (start + m) % 2 != 0) ++start;
 				const int dJ = c.mir ? 2 : 1;
 				if(start >= bw) return;
+				int j0 = start;//first degree of the loop (degrees below start are skipped)
+				if(jA >= 0 && jA < start) {
+					j0 = jA;
+					if((start - j0) % dJ != 0) ++j0;//same parity as start with a mirror
+				}
 
 				//wigner d sequences for (m,n), (m+1,n), (m+2,n)
 				WigSeq<Real> s0, s1, s2;
@@ -394,7 +533,8 @@ namespace emsphinx {
 					const Real coef2_1PP = (coef2_1a    - 2 * n   ) * csc      ;
 					const Real coef2_1PN = (coef2_1a    + 2 * n   ) * csc      ;
 
-					for(int j = start; j < bw; j += dJ) {
+					for(int j = j0; j < bw; j += dJ) {
+						if(j < start) continue;
 						s0.advance(j, c.wig);
 						const Real d0P = s0.p();
 						const Real d0N = s0.n();
@@ -447,7 +587,8 @@ namespace emsphinx {
 						for(int i = 0; i < 10; i++) wrk[i] += xc[i] * wC + xp[i] * wP;
 					}
 				} else {
-					for(int j = start; j < bw; j += dJ) {
+					for(int j = j0; j < bw; j += dJ) {
+						if(j < start) continue;
 						s0.advance(j, c.wig);
 						const Real d0P = s0.p();
 						const Real d0N = s0.n();

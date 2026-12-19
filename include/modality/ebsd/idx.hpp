@@ -550,7 +550,9 @@ namespace emsphinx {
 			)  {
 			return [&om,pat,&idx,&gpu,&buf,cnt,msk,&ctr,ipf](const size_t id){//work function
 				//extract patterns and get pointer to first pattern
+				gpu::StageTimes::Lap lap;
 				const std::vector<size_t> indices = pat->extract(buf[id].data(), cnt);
+				lap(gpu::StageTimes::Read);
 				const size_t bytes = pat->imBytes();
 				char const * ptr = buf[id].data();
 

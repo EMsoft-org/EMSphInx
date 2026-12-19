@@ -20,7 +20,11 @@
 //  - a pool of GPU engines (several per device for overlap) does correlation, peak finding, and refinement
 //  - results are assembled with exactly the same ordering logic as Indexer::indexImage
 
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <iomanip>
+#include <ostream>
 #include <mutex>
 #include <stdexcept>
 #include <vector>
@@ -164,6 +168,56 @@ namespace emsphinx {
 				}
 		};
 
+		//@brief: where the time of GPU indexing goes, summed over all worker threads (printed after indexing)
+		struct StageTimes {
+			enum Stage {Read, Spectra, Wait, Correlate, Interp, Refine, Assemble, Count};
+			std::atomic<uint64_t> ns[Count];//nanoseconds spent in each stage (summed over threads)
+			std::atomic<uint64_t> pats      ;//patterns that went through indexBatch
+
+			static StageTimes& get() {static StageTimes t; return t;}
+
+			//@brief: time a block of code: StageTimes::Lap lap; ... lap(StageTimes::Spectra); ...
+			struct Lap {
+				std::chrono::steady_clock::time_point t;
+				Lap() : t(std::chrono::steady_clock::now()) {}
+				void operator()(const Stage s) {
+					const std::chrono::steady_clock::time_point n = std::chrono::steady_clock::now();
+					get().ns[s] += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(n - t).count();
+					t = n;
+				}
+			};
+
+			//@brief        : print the breakdown
+			//@param os     : stream to print to
+			//@param wall   : wall time of indexing in seconds
+			//@param threads: CPU worker threads
+			//@param engines: GPU engines (work queues) in the pool
+			void print(std::ostream& os, const double wall, const size_t threads, const size_t engines) const {
+				static const char* names[Count] = {"read patterns", "CPU: process + back project + SHT", "waiting for a free GPU engine", "GPU: cross correlation + peaks", "CPU: peak interpolation", "GPU: refinement", "CPU: assemble results"};
+				double tot = 0;
+				for(size_t i = 0; i < Count; i++) tot += ns[i] * 1e-9;
+				const std::ios::fmtflags f = os.flags();
+				os << "Time breakdown (seconds summed over " << threads << " CPU threads; " << pats << " patterns)\n" << std::fixed;
+				for(size_t i = 0; i < Count; i++) {
+					const double v = ns[i] * 1e-9;
+					os << "\t" << std::left << std::setw(36) << names[i] << std::right << std::setw(10) << std::setprecision(1) << v << " s  " << std::setw(5) << std::setprecision(1) << (tot > 0 ? 100 * v / tot : 0) << "%";
+					if(pats > 0 && v > 0) os << "  (" << std::setprecision(0) << pats / v << " pat/s per thread)";
+					os << "\n";
+				}
+				const double gpu = (ns[Correlate] + ns[Refine]) * 1e-9;
+				const double cpu = (ns[Read] + ns[Spectra]) * 1e-9;
+				os << "\tGPU engines busy " << std::setprecision(0) << (wall > 0 && engines > 0 ? 100 * gpu / (wall * engines) : 0) << "% of the time, CPU threads busy preparing patterns " << (wall > 0 ? 100 * cpu / (wall * threads) : 0) << "%\n";
+				const double gpuBusy = wall > 0 && engines > 0 ? gpu / (wall * engines) : 0;
+				const double cpuBusy = wall > 0 && threads > 0 ? cpu / (wall * threads) : 0;
+				if(gpuBusy >= 0.8 || ns[Wait] * 1e-9 > 0.25 * tot) os << "\t=> GPU bound: the GPU is (nearly) always busy, more CPU threads won't help\n";
+				else if(cpuBusy >= 0.8 || cpu > 0.6 * tot)         os << "\t=> CPU bound: preparing patterns on the CPU takes most of the time\n";
+				else                                                 os << "\t=> neither GPU nor CPU fully busy (small scan, or batches too small)\n";
+				os.flags(f);
+			}
+			private:
+				StageTimes() {for(size_t i = 0; i < Count; i++) ns[i] = 0; pats = 0;}
+		};
+
 		//@brief: per thread batched indexer (uses a CPU indexer for spectra and a shared GPU engine pool for correlation)
 		template <typename Real>
 		class BatchIndexer {
@@ -199,6 +253,8 @@ namespace emsphinx {
 					if(0 == cnt) return;
 
 					//compute spectra on the CPU (into a compacted list of successfully processed images)
+					StageTimes::Lap lap;
+					StageTimes::get().pats += cnt;
 					std::vector<size_t> live;
 					spec.resize(cnt * bw * bw);
 					iq  .resize(cnt);
@@ -210,10 +266,12 @@ namespace emsphinx {
 							//leave ok[i] false
 						}
 					}
+					lap(StageTimes::Spectra);
 					if(live.empty()) return;
 
 					//correlate on the GPU in sub batches
 					typename EnginePool<Real>::Lease eng = pool.acquire(hint);
+					lap(StageTimes::Wait);
 					const size_t slP = eng->cubeSize();
 					const size_t maxB = eng->maxBatch();
 					for(size_t b0 = 0; b0 < live.size(); b0 += maxB) {
@@ -222,6 +280,7 @@ namespace emsphinx {
 						//coarse peaks for every (pattern, phase)
 						pks.resize(nb * nPh);
 						eng->correlate(spec.data() + b0 * bw * bw, nb, pks.data());
+						lap(StageTimes::Correlate);
 
 						//sub pixel interpolation (cheap, on the CPU)
 						cor.resize(nb * nPh);
@@ -236,6 +295,8 @@ namespace emsphinx {
 								if(ref[live[b0 + b]]) jobs.push_back(makeJob(b, p, r.qu));
 							}
 						}
+
+						lap(StageTimes::Interp);
 
 						//newton's method refinement of peaks
 						if(!jobs.empty()) {
@@ -259,6 +320,7 @@ namespace emsphinx {
 							}
 						}
 						if(!jobs.empty()) eng->refine(jobs.data(), jobs.size());
+						lap(StageTimes::Refine);
 
 						//assemble results in the same order as Indexer::indexImage
 						size_t iJob = 0;
@@ -282,6 +344,7 @@ namespace emsphinx {
 							idx.finalizeResults(pRes, n);
 							ok[i] = 1;
 						}
+						lap(StageTimes::Assemble);
 					}
 				}
 

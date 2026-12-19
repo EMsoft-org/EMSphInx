@@ -1,0 +1,7 @@
+date,commit,change,scan,patterns,bandwidth,side_length,precision,gpus,engines,cpu_threads,index_seconds,patterns_per_s,averaging_seconds,cpu_prep_s,wait_gpu_s,gpu_corr_s,gpu_refine_s,cpu_busy_pct,notes
+2026-12-18,0c7e004,baseline GPU port + fast mode,S11 Co 1053x955 hex,1005615,158,315,mixed,2,4,40,,658,25.9,3263.4,51649.0,5916.8,190.6,5,patterns/s as reported by the user (no time line in the pasted log); not the same bandwidth or thread count as the later runs
+2026-12-18,04eaaf3,same GPU code as 0c7e004 at bw 127,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,20,858.4,1171.5,26.7,1648.8,12073.0,3317.5,114.3,10,
+2026-12-18,e8fbe2f,skip systemic zeros in the correlation GEMMs (691c998),S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,20,805.1,1249.0,37.5,1677.8,11190.1,3103.8,114.9,10,
+2026-12-19,6a1d5d4,2D FFTs on contiguous columns,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,20,268.9,3739.7,34.3,1650.6,2646.1,958.5,115.7,31,
+2026-12-19,b43ce3b,tiled spread kernel,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,40,241.3,4168.2,24.7,1661.5,7008.8,847.9,115.6,17,40 threads (others 20); GPU bound so the thread count should matter little
+,OIM,OIM spherical indexing on a GPU (EMsoft based) as reported by the user,S11 Co 1053x955 hex,1005615,,,,,,,,750,,,,,,,reported figure only; OIM version / bandwidth / settings / GPU model not recorded
