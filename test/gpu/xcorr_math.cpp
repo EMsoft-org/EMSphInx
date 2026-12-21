@@ -207,22 +207,6 @@ void emulateEval(Real const * eu, const size_t bw, const size_t nf, const bool m
 	for(int q = 0; q < c.numPairs(); q++) gm::accumulatePair(c, q, (gm::Cplx<Real> const*)flm, (gm::Cplx<Real> const*)gln, wrk);
 }
 
-//@brief: emulateEval as the GPU runs it: tables in the symmetric layout and the loops over j of each warp (32
-//        consecutive pairs, or the 'warp' pairs given) aligned to the warp's smallest start
-template <typename Real>
-void emulateEvalWarp(Real const * eu, const size_t bw, const size_t nf, const bool mir, const bool der, std::complex<Real> const * flm, std::complex<Real> const * gln, std::vector<Real> const & pE, std::vector<Real> const & pWs, std::vector<Real> const & pBs, Real wrk[10], const int warp = 32) {
-	gm::EvalCtx<Real> c;
-	c.init(eu, (int)bw, (int)nf, mir, der, pE.data(), pWs.data(), pBs.data(), true);
-	std::fill(wrk, wrk + 10, Real(0));
-	const int np = c.numPairs();
-	for(int q = 0; q < np; q++) {
-		const int w0 = q / warp * warp;
-		int jA = (int)bw;
-		for(int i = w0; i < std::min(np, w0 + warp); i++) jA = std::min(jA, c.pairStart(i));
-		gm::accumulatePair(c, q, (gm::Cplx<Real> const*)flm, (gm::Cplx<Real> const*)gln, wrk, jA);
-	}
-}
-
 int failures = 0;
 void check(const bool ok, const std::string& msg) {
 	if(!ok) {
@@ -368,24 +352,6 @@ void runCase(const size_t bw, const bool mir, const size_t nf, std::mt19937_64& 
 		}
 		std::cout << "\tderiv     rel err: " << worst << '\n';
 		check(worst < 1e-10, "derivatives");
-
-		//the GPU's table layout and warp aligned loops do exactly the same arithmetic: results must be bit identical
-		std::vector<Real> pWs(pW.size()), pBs(pB.size());
-		gm::symWigTable(bw, pW.data(), pWs.data());
-		gm::symWigTable(bw, pB.data(), pBs.data());
-		size_t diff = 0;
-		for(const auto& e : eus) {
-			for(const bool der : {true, false}) {
-				for(const int warp : {32, 7, 1}) {
-					Real w0[10], w1[10];
-					emulateEval    <Real>(e.data(), bw, nf, mir, der, flm.data(), gln.data(), pE, pW , pB , w0);
-					emulateEvalWarp<Real>(e.data(), bw, nf, mir, der, flm.data(), gln.data(), pE, pWs, pBs, w1, warp);
-					for(int j = 0; j < 10; j++) if(w0[j] != w1[j]) ++diff;
-				}
-			}
-		}
-		std::cout << "\tGPU layout    differing values: " << diff << '\n';
-		check(0 == diff, "refinement with symmetric tables and warp aligned loops");
 	}
 
 	//5) newton refinement from the interpolated peak and from perturbed starts

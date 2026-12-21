@@ -676,7 +676,7 @@ def build_namelist(p, rdir, idir=None):
 	if roi and not re.fullmatch(r"i?e?[0-9 ,]+", roi):
 		raise ValueError("region of interest must look like 'x0, y0, width, height'")
 	add("roimask", nml_str(roi))
-	add("bw", str(int(p.get("bw", 68))))
+	add("bw", str(int(p.get("bw", 127))))
 	add("normed", nml_bool(p.get("normed", True)))
 	add("refine", nml_bool(p.get("refine", True)))
 	avg = p.get("average", "none")

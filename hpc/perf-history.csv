@@ -5,3 +5,7 @@ date,commit,change,scan,patterns,bandwidth,side_length,precision,gpus,engines,cp
 2026-12-19,6a1d5d4,2D FFTs on contiguous columns,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,20,268.9,3739.7,34.3,1650.6,2646.1,958.5,115.7,31,
 2026-12-19,b43ce3b,tiled spread kernel,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,40,241.3,4168.2,24.7,1661.5,7008.8,847.9,115.6,17,40 threads (others 20); GPU bound so the thread count should matter little
 ,OIM,OIM spherical indexing on a GPU (EMsoft based) as reported by the user,S11 Co 1053x955 hex,1005615,,,,,,,,750,,,,,,,reported figure only; OIM version / bandwidth / settings / GPU model not recorded
+2026-12-19,18582ca,periodic grid along m (1e42e38) + refinement layout (6f3d157; reverted after),S11 Co 1053x955 hex,1005615,151,308,mixed,2,4,40,316.7,3175.1,20.7,2511.8,8871.8,1065.8,199.3,20,bandwidth 151; not comparable with the bandwidth 127 rows
+,OIM-bw151,OIM spherical indexing on a GPU (EMsoft based) as reported by the user,S11 Co 1053x955 hex,1005138,151,,,1,,,6040.8,166.4,,,,,,,1x NVIDIA RTX 3070 Ti; total time 100.68 min reported; OIM indexed 1005138 points
+2026-12-19,8134e64,refinement layout reverted (e9ea1e4),S11 Co 1053x955 hex,1005615,151,308,mixed,2,4,20,312.0,3223.3,25.7,2504.2,2481.3,1067.8,178.4,40,bandwidth 151 reference run
+2026-12-19,8134e64,periodic grid along m (1e42e38) with the refinement layout reverted,S11 Co 1053x955 hex,1005615,127,256,mixed,2,4,40,166.2,6050.0,17.4,1656.1,4316.3,549.1,114.3,25,bandwidth 127; 40 threads

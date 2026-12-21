@@ -389,20 +389,9 @@ namespace emsphinx {
 				Real wrk[10] = {0,0,0,0,0,0,0,0,0,0};
 				if(job.active) {
 					gm::EvalCtx<Real> c;
-					c.init(job.eu, bw, job.nf, 0 != job.mirror, 0 != der, pE, pW, pB, true);//pW / pB in the layout of gm::symWigTable
+					c.init(job.eu, bw, job.nf, 0 != job.mirror, 0 != der, pE, pW, pB);
 					const int np = c.numPairs();
-					for(int q = blockIdx.x * blockDim.x + threadIdx.x; q < np; q += gridDim.x * blockDim.x) {
-						//align the loops over j of the warp to its smallest start: the threads then read neighboring table entries
-						const unsigned int mask = __activemask();
-						const int s = c.pairStart(q);
-#if __CUDA_ARCH__ >= 800
-						const int jA = __reduce_min_sync(mask, s);
-#else
-						int jA = s;
-						for(unsigned int mm = mask; mm; mm &= mm - 1) jA = min(jA, __shfl_sync(mask, s, __ffs(mm) - 1));
-#endif
-						gm::accumulatePair(c, q, job.f, job.g, wrk, jA);
-					}
+					for(int q = blockIdx.x * blockDim.x + threadIdx.x; q < np; q += gridDim.x * blockDim.x) gm::accumulatePair(c, q, job.f, job.g, wrk);
 				}
 
 				//block reduction of the 10 accumulators (fixed order for reproducibility)
@@ -538,13 +527,8 @@ namespace emsphinx {
 			//wigner tables (built on the host exactly as the CPU implementation does)
 			d->wig.upload(tbl.wig.data(), tbl.wig.size());
 			d->pE .upload(tbl.pE .data(), tbl.pE .size());
-			{//refinement tables in the symmetric layout (contiguous reads across a warp, see gm::symWigTable)
-				std::vector<Real> sym(bw * bw * bw);
-				gm::symWigTable(bw, tbl.pW.data(), sym.data());
-				d->pW.upload(sym.data(), sym.size());
-				gm::symWigTable(bw, tbl.pB.data(), sym.data());
-				d->pB.upload(sym.data(), sym.size());
-			}
+			d->pW .upload(tbl.pW .data(), tbl.pW .size());
+			d->pB .upload(tbl.pB .data(), tbl.pB .size());
 
 			for(const PhaseSpec<Real>& ps : phases) {
 				if(ps.flm.size() < bw * bw) throw std::runtime_error("phase harmonics smaller than bandwidth");
